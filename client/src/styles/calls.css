@@ -1,0 +1,808 @@
+/* ============================================
+   Call History Panel
+   ============================================ */
+.call-history-overlay {
+  position: fixed;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 360px;
+  max-height: calc(100vh - 40px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  /* Above Handsontable frozen headers (max 180); below modals (200). */
+  z-index: 190;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: softphoneIn 200ms var(--ease-pop);
+}
+
+.call-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--surface-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.call-history-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.call-history-title svg {
+  color: var(--text-muted);
+}
+
+.call-history-close {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.call-history-close:hover {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+.call-history-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.call-history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.call-history-empty svg {
+  opacity: 0.5;
+}
+
+.call-history-error {
+  padding: 6px 14px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-bottom: 1px solid var(--danger-border);
+}
+
+.call-history-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.call-history-item {
+  border-bottom: 1px solid var(--border);
+}
+
+.call-history-item:last-child {
+  border-bottom: none;
+}
+
+.call-history-item-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.call-history-item-header:hover {
+  background: var(--surface-soft);
+}
+
+.call-history-item-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.call-history-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.call-history-item-number {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  font-family: var(--font-mono);
+}
+
+.call-history-item-time {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.call-history-item-state {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.call-history-item-duration {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.call-history-chevron {
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+/* Expanded detail */
+.call-history-item-detail {
+  padding: 0 14px 10px;
+  animation: detailIn 0.15s ease;
+}
+
+@keyframes detailIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.call-history-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.call-history-stat {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  background: var(--surface-soft);
+  border-radius: 6px;
+}
+
+.call-history-stat-label {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  margin-bottom: 2px;
+}
+
+.call-history-stat-value {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Notes display */
+.call-history-notes {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--surface-soft);
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+
+.call-history-notes svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+.call-history-notes span {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+/* Edit form */
+.call-history-edit {
+  margin-bottom: 8px;
+}
+
+/* Scheduled callbacks / batch dial panel */
+/* These panels are their own floating drawers (previously they were nested
+   inside the 360px .call-history-overlay, which clipped their right side). */
+.scheduled-panel,
+.analytics-panel {
+  position: fixed;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: calc(100vh - 40px);
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  /* Above Handsontable frozen headers (max 180); below modals (200). */
+  z-index: 190;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: softphoneIn 200ms var(--ease-pop);
+}
+
+.scheduled-panel {
+  width: 420px;
+  max-width: calc(100vw - 32px);
+}
+
+.analytics-panel {
+  width: 460px;
+  max-width: calc(100vw - 32px);
+}
+.scheduled-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border, #e0e0e0);
+}
+.scheduled-panel-header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+.scheduled-close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted, #777);
+  padding: 4px;
+}
+.scheduled-message {
+  margin: 10px 16px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(76, 175, 80, 0.1);
+  color: #2e7d32;
+  font-size: 12px;
+}
+
+.scheduled-message.error {
+  background: rgba(211, 47, 47, 0.1);
+  color: #c62828;
+}
+.scheduled-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.scheduled-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted, #777);
+  margin-bottom: 8px;
+}
+.scheduled-refresh {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted, #777);
+  padding: 2px;
+}
+.scheduled-batch-input {
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.scheduled-add-btn {
+  margin-top: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #ddd);
+  background: var(--background, #f7f7f7);
+  cursor: pointer;
+}
+.scheduled-batch-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.scheduled-batch-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border, #eee);
+}
+.scheduled-batch-list button {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #d32f2f;
+  font-size: 14px;
+}
+.scheduled-datetime-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.scheduled-datetime-row input {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+}
+.scheduled-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.scheduled-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: center;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--border, #ddd);
+  background: var(--surface, #fff);
+  cursor: pointer;
+}
+.scheduled-btn.primary {
+  background: #4caf50;
+  border-color: #4caf50;
+  color: #fff;
+}
+.scheduled-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.scheduled-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.scheduled-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border, #eee);
+  font-size: 12px;
+}
+.scheduled-item-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.scheduled-item-number {
+  font-weight: 600;
+}
+.scheduled-item-time {
+  color: var(--text-muted, #777);
+  font-size: 11px;
+}
+.scheduled-item-status {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(76, 175, 80, 0.12);
+  color: #2e7d32;
+  white-space: nowrap;
+}
+.scheduled-item.completed .scheduled-item-status {
+  background: rgba(33, 150, 243, 0.12);
+  color: #1565c0;
+}
+.scheduled-item.failed .scheduled-item-status,
+.scheduled-item.no_answer .scheduled-item-status {
+  background: rgba(255, 152, 0, 0.14);
+  color: #e65100;
+}
+.scheduled-item.cancelled .scheduled-item-status {
+  background: rgba(0, 0, 0, 0.08);
+  color: #555;
+}
+.scheduled-cancel {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #d32f2f;
+  font-size: 14px;
+}
+.scheduled-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted, #aaa);
+  font-size: 12px;
+  padding: 12px 0;
+}
+
+/* Call analytics panel */
+.analytics-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+}
+.analytics-loading {
+  color: var(--text-muted, #777);
+  font-size: 13px;
+  padding: 20px 0;
+  text-align: center;
+}
+.analytics-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.analytics-card {
+  border: 1px solid var(--border, #e0e0e0);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.analytics-card-icon {
+  color: var(--text-muted, #777);
+  display: flex;
+}
+.analytics-card-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted, #888);
+}
+.analytics-card-value {
+  font-size: 22px;
+  font-weight: 700;
+}
+.analytics-card.green .analytics-card-icon { color: #2e7d32; }
+.analytics-card.amber .analytics-card-icon { color: #e65100; }
+.analytics-card.blue .analytics-card-icon { color: #1565c0; }
+.analytics-section {
+  margin-bottom: 18px;
+}
+.analytics-ok {
+  color: #2e7d32;
+  font-size: 12px;
+  padding: 8px 0;
+}
+.analytics-overdue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.analytics-overdue-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border, #eee);
+  color: #e65100;
+}
+.analytics-overdue-meta {
+  color: var(--text-muted, #888);
+  margin-left: auto;
+}
+.analytics-table-wrap {
+  overflow-x: auto;
+}
+.analytics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.analytics-table th,
+.analytics-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border, #eee);
+}
+.analytics-table th {
+  color: var(--text-muted, #777);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+
+/* ARI health chip */
+.ari-health-chip {
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ari-health-chip.ok {
+  background: rgba(76, 175, 80, 0.14);
+  color: #2e7d32;
+}
+.ari-health-chip.warn {
+  background: rgba(255, 152, 0, 0.16);
+  color: #e65100;
+}
+
+/* Agent report */
+.agent-report-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-report-toolbar input[type="date"] {
+  padding: 4px 6px;
+  font-size: 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+}
+
+/* Softphone SMS composer */
+.softphone-call-btn.sms {
+  background: #1565c0;
+  border-color: #1565c0;
+}
+.softphone-sms-composer {
+  padding: 10px;
+  border-top: 1px solid var(--border, #e0e0e0);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.softphone-sms-to {
+  font-size: 12px;
+  color: var(--text-muted, #777);
+}
+.softphone-sms-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+  resize: vertical;
+}
+.softphone-sms-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.softphone-sms-count {
+  font-size: 11px;
+  color: var(--text-muted, #999);
+}
+.softphone-sms-send {
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  border: none;
+  background: #1565c0;
+  color: #fff;
+  cursor: pointer;
+}
+.softphone-sms-send:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.softphone-sms-msg {
+  font-size: 12px;
+  color: #2e7d32;
+}
+
+.softphone-sms-msg.error {
+  color: #c62828;
+}
+
+/* Dock the scheduled/analytics drawers as bottom sheets on phones (must come
+   after their fixed-position rules above so it wins without !important). */
+@media (max-width: 600px) {
+  .scheduled-panel,
+  .analytics-panel {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 8px;
+    width: auto;
+    max-width: none;
+    height: 62vh;
+    transform: none;
+    border-radius: var(--radius-lg);
+  }
+}
+
+/* Call recording player */
+.call-history-recording {
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  background: linear-gradient(180deg, rgba(76, 175, 80, 0.06), rgba(76, 175, 80, 0.02));
+  border: 1px solid rgba(76, 175, 80, 0.18);
+  border-radius: 8px;
+}
+
+.call-history-recording audio {
+  width: 100%;
+  height: 34px;
+  outline: none;
+}
+
+.call-history-edit-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  color: var(--text);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  resize: vertical;
+  min-height: 50px;
+  transition: border-color var(--transition-fast);
+}
+
+.call-history-edit-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.call-history-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.call-history-edit-select {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.call-history-edit-save,
+.call-history-edit-cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.call-history-edit-save {
+  color: #fff;
+  background: var(--accent-hover);
+}
+
+.call-history-edit-save:hover {
+  background: var(--accent-hover);
+  color: #fff;
+}
+
+.call-history-edit-cancel {
+  color: var(--text-muted);
+  background: var(--surface-soft);
+  border-color: var(--border);
+}
+
+.call-history-edit-cancel:hover {
+  background: var(--surface);
+}
+
+/* Item actions */
+.call-history-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.call-history-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.call-history-action-btn:hover {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.call-history-action-call {
+  color: var(--success);
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.call-history-action-call:hover {
+  background: var(--success);
+  color: #fff;
+}
+
+.call-history-action-delete {
+  color: var(--danger);
+}
+
+.call-history-action-delete:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+

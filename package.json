@@ -1,0 +1,29 @@
+{
+  "name": "centralized-spreadsheet",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "server": "cross-env PORT=5000 node server/index.js",
+    "client": "cd client && cross-env PORT=3000 npm start",
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "db:setup": "node server/db/setup.js",
+    "test:smoke": "node server/test/smoke.js",
+    "db:create-admin": "node server/db/create-admin.js"
+  },
+  "dependencies": {
+    "ari-client": "^2.2.0",
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.8.1",
+    "concurrently": "^8.2.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.18.2",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.12.0",
+    "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "cross-env": "^10.1.0",
+    "socket.io-client": "^4.8.4"
+  }
+}

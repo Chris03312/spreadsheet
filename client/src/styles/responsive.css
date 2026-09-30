@@ -1,0 +1,387 @@
+/* ============================================
+   Responsive
+   ============================================ */
+@media (max-width: 900px) {
+  .dashboard {
+    padding: 24px 16px 40px;
+  }
+
+  .admin-panel {
+    padding: 24px 16px 40px;
+  }
+
+  .admin-section {
+    padding: 20px 16px;
+  }
+
+  .navbar {
+    padding: 0 16px;
+  }
+
+  .spreadsheet-toolbar {
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .spreadsheet-formatbar {
+    padding: 6px 12px;
+  }
+
+  .modal {
+    padding: 24px 18px;
+  }
+
+  /* Softphone + call history become narrower floating panels */
+  .softphone-panel {
+    width: 260px;
+  }
+
+  .call-history-overlay {
+    width: 320px;
+    right: 12px;
+  }
+}
+
+@media (max-width: 600px) {
+  .navbar {
+    height: auto;
+    min-height: 52px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .navbar-brand {
+    font-size: 14px;
+    gap: 8px;
+  }
+
+  .navbar-right {
+    gap: 6px;
+  }
+
+  .navbar-right .btn-secondary {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+
+  .page-subtitle {
+    font-size: 12px;
+  }
+
+  .dashboard-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .dashboard-header h1 {
+    font-size: 20px;
+  }
+
+  .dashboard-header > div:last-child {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .dashboard-header > div:last-child .btn {
+    flex: 1;
+    min-width: 120px;
+  }
+
+  .dashboard-tabs {
+    flex-wrap: wrap;
+  }
+
+  .tab-btn {
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+
+  .spreadsheet-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .user-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-section {
+    padding: 16px 12px;
+  }
+
+  .admin-section-title {
+    font-size: 13px;
+  }
+
+  table:not(.htCore) {
+    display: block;
+    width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .admin-create-user {
+    min-width: 0;
+  }
+
+  .admin-panel form {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+
+  .admin-panel form .btn {
+    width: 100% !important;
+  }
+
+  .admin-page-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .admin-create-form {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-create-form .btn {
+    width: 100%;
+  }
+
+  .admin-tab {
+    padding: 9px 14px;
+    font-size: 12px;
+  }
+
+  .admin-stat {
+    padding: 12px;
+  }
+
+  .admin-stat-value {
+    font-size: 19px;
+  }
+
+  .bulk-grid {
+    flex-direction: column;
+  }
+
+  .bulk-panel {
+    min-width: 0;
+  }
+
+  .bulk-submit-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .bulk-submit-row .btn {
+    width: 100%;
+  }
+
+  .dropdown-new-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dropdown-new-row .btn {
+    width: 100%;
+  }
+
+  .modal-overlay {
+    padding: 12px;
+  }
+
+  .modal,
+  .modal-wide {
+    max-width: 100%;
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+
+  .modal-actions {
+    flex-direction: column-reverse;
+  }
+
+  .modal-actions .btn {
+    width: 100%;
+  }
+
+  .assign-list {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  .assign-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .spreadsheet-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .spreadsheet-toolbar > div {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .online-users {
+    padding: 4px 10px;
+  }
+
+  .online-users > span {
+    font-size: 11px;
+  }
+
+  .spreadsheet-formatbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .find-bar {
+    flex-wrap: wrap;
+  }
+
+  .find-bar input[type='text'] {
+    width: 100%;
+    flex: 1;
+  }
+
+  .fmt-btn,
+  .fmt-color {
+    min-width: 28px;
+  }
+
+  /* Dock softphone + call history as bottom sheets on phones */
+  .softphone-panel {
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: 8px !important;
+    width: auto !important;
+    max-height: 62vh;
+  }
+
+  .softphone-panel.minimized {
+    width: auto !important;
+  }
+
+  .call-history-overlay {
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: 8px !important;
+    width: auto !important;
+    transform: none !important;
+    max-height: 62vh;
+  }
+
+  .dropdown-column-card {
+    padding: 12px;
+  }
+
+  .dropdown-column-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dropdown-add-row {
+    flex-wrap: wrap;
+  }
+
+  .auth-card {
+    padding: 28px 20px;
+  }
+
+  .upload-dropzone {
+    padding: 24px 14px;
+  }
+
+  .empty-state {
+    padding: 50px 16px;
+  }
+}
+
+/* ============================================
+   Reduced motion
+   ============================================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================
+   Undo/redo toast
+   ============================================ */
+.undo-toast {
+  position: fixed;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--text);
+  color: #fff;
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 20px;
+  z-index: 500;
+  animation: toastIn 0.15s ease, toastOut 0.15s ease 1.2s forwards;
+  pointer-events: none;
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+@keyframes toastOut {
+  from { opacity: 1; transform: translateX(-50%) translateY(0); }
+  to { opacity: 0; transform: translateX(-50%) translateY(8px); }
+}
+
+/* Lucide icon spin animation */
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+/* Ensure icons in buttons align properly */
+.btn svg,
+.fmt-btn svg,
+.sheet-tab-add svg,
+.sheet-tab-close svg,
+.back-btn svg,
+.account-menu-trigger svg {
+  flex-shrink: 0;
+}
+
+.form-group label svg {
+  vertical-align: -2px;
+  margin-right: 4px;
+  opacity: 0.8;
+}
+
+/* Upload modal icon alignment */
+.upload-dropzone-icon svg,
+.upload-file-icon svg {
+  display: block;
+}
+
+/* ============================================
+   Focus visible outline
+   ============================================ */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
