@@ -123,7 +123,7 @@ leave **Allow write access** unticked, and save.
 
 ```bash
 sudo mkdir -p /opt/spreadsheet && sudo chown spreadsheet:spreadsheet /opt/spreadsheet
-sudo -u spreadsheet git clone git@github.com:YOUR-GITHUB-USER/YOUR-REPO.git /opt/spreadsheet
+sudo -u spreadsheet git clone -b v1 git@github.com:Chris03312/spreadsheet.git /opt/spreadsheet
 cd /opt/spreadsheet
 sudo -u spreadsheet npm ci --omit=dev
 sudo -u spreadsheet bash -c 'cd client && npm ci && npm run build'
@@ -142,7 +142,7 @@ DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_NAME=spreadsheet_db
 DB_USER=spreadsheet
-DB_PASSWORD=CHANGE-ME-db-password
+DB_PASSWORD=@dmin2026
 JWT_SECRET=$(openssl rand -hex 32)
 CLIENT_URL=https://192.168.3.36
 EOF
