@@ -8,7 +8,6 @@ const ROLE_OPTIONS = [
 const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent', sip_extension: '' };
 
 // Create users, change their role, full name and phone extension, delete them.
-// An agent's full name is matched against spreadsheets' Agent column.
 export default function UsersTab({ users, setUsers, currentUser, headers, loading, setError, setSuccess }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
@@ -88,7 +87,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
               type="text"
               value={form.full_name}
               onChange={setField('full_name')}
-              placeholder="As written in the Agent column"
+              placeholder="e.g. Juan Dela Cruz"
               required={form.role === 'agent'}
               maxLength={100}
             />

@@ -3,8 +3,7 @@ import { Plus, Trash2, Save, Users } from 'lucide-react';
 import AgentTransfer from './AgentTransfer';
 
 // Create, rename and delete campaigns, and choose which agents work each one.
-// Agents see the admin's spreadsheets in their campaigns (only their own rows
-// when a sheet has an Agent column).
+// Agents see the admin's spreadsheets in their campaigns.
 export default function CampaignsTab({ headers, agents, setError, setSuccess, onChanged }) {
   const [campaigns, setCampaigns] = useState([]);
   const [newName, setNewName] = useState('');
@@ -70,8 +69,8 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
       <section className="admin-section">
         <h2>Campaigns</h2>
         <p className="page-subtitle">
-          Upload a campaign's spreadsheets from the Dashboard, then assign its agents here. In sheets
-          with an Agent column, each agent only sees the rows with their full name. Each campaign can
+          Upload a campaign's spreadsheets from the Dashboard, then assign its agents here. Assigned
+          agents see every row of the campaign's spreadsheets. Each campaign can
           also have its own dropdown options (Dropdowns tab).
         </p>
 

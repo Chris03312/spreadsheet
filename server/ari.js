@@ -14,7 +14,6 @@
 const ari = require('ari-client');
 const pool = require('./db/pool');
 const { getAccess } = require('./lib/access');
-const { visibleRows } = require('./lib/rows');
 const { normalizePhone, INVALID_PHONE } = require('./lib/phone');
 const { getAsteriskConfig } = require('./lib/settings');
 
@@ -391,9 +390,8 @@ function registerCallSocketHandlers(socket) {
     try {
       const userId = socket.user.id;
       const access = await getAccess(socket.user, data.spreadsheetId);
-      const visible = access && await visibleRows(socket.user, access, data.spreadsheetId, data.sheetId);
-      if (!access || (visible && !visible.rows.has(Number(data.rowIndex)))) {
-        socket.emit('call:error', { message: 'You can only log calls on your own rows.' });
+      if (!access) {
+        socket.emit('call:error', { message: 'You have no access to this spreadsheet.' });
         return;
       }
       const result = await pool.query(

@@ -5,7 +5,7 @@ const { requireRole } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
-const FIELDS = ['phone', 'dialingTime', 'talkStartTime', 'endTime', 'outcome', 'timeShortcut', 'agent'];
+const FIELDS = ['phone', 'dialingTime', 'talkStartTime', 'endTime', 'outcome', 'timeShortcut'];
 
 router.get('/call-columns', async (req, res) => {
   try {

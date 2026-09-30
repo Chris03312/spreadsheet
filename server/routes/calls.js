@@ -1,29 +1,19 @@
 // Call logs + per-sheet call analytics. Mounted under /api/spreadsheets
-// behind `authenticate`. Agents only see logs for rows they can see.
+// behind `authenticate`.
 const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
-const { visibleRows } = require('../lib/rows');
 
 const router = express.Router();
 const canView = requireSpreadsheetAccess('view');
 
-// WHERE clause for call_logs (alias cl) of this spreadsheet, narrowed to a
-// sheet and — for agents in a sheet with an Agent column — their rows.
-// Agents must name the sheet, since visibility is per sheet.
+// WHERE clause for call_logs (alias cl) of this spreadsheet, optionally narrowed to a sheet / row.
 async function logScope(req, { sheetId, rowIndex } = {}) {
   const params = [req.params.id];
   const where = ['cl.spreadsheet_id = $1'];
   if (sheetId) {
     params.push(Number(sheetId));
     where.push(`cl.sheet_id = $${params.length}`);
-    const visible = await visibleRows(req.user, req.spreadsheetAccess, req.params.id, sheetId);
-    if (visible) {
-      params.push([...visible.rows]);
-      where.push(`cl.row_index = ANY($${params.length}::int[])`);
-    }
-  } else if (req.spreadsheetAccess === 'agent') {
-    return null;
   }
   if (rowIndex !== undefined && rowIndex !== '') {
     params.push(Number(rowIndex));
@@ -36,7 +26,6 @@ async function logScope(req, { sheetId, rowIndex } = {}) {
 router.get('/:id/call-logs', canView, async (req, res) => {
   try {
     const scope = await logScope(req, { sheetId: req.query.sheet_id, rowIndex: req.query.row_index });
-    if (!scope) return res.status(400).json({ error: 'sheet_id is required.' });
     const result = await pool.query(
       `SELECT cl.*, u.username
        FROM call_logs cl
@@ -57,7 +46,6 @@ router.get('/:id/call-logs', canView, async (req, res) => {
 router.get('/:id/call-log-rows', canView, async (req, res) => {
   try {
     const scope = await logScope(req, { sheetId: req.query.sheet_id });
-    if (!scope) return res.status(400).json({ error: 'sheet_id is required.' });
     const result = await pool.query(
       `SELECT DISTINCT cl.row_index FROM call_logs cl WHERE ${scope.where} AND cl.row_index >= 0`,
       scope.params
@@ -76,13 +64,6 @@ async function visibleLog(req, res) {
     [req.params.logId, req.params.id]
   );
   const log = rows[0];
-  if (log && req.spreadsheetAccess === 'agent') {
-    const visible = await visibleRows(req.user, 'agent', req.params.id, log.sheet_id);
-    if (visible && !visible.rows.has(log.row_index)) {
-      res.status(404).json({ error: 'Call log not found' });
-      return null;
-    }
-  }
   if (!log) res.status(404).json({ error: 'Call log not found' });
   return log || null;
 }
@@ -127,7 +108,6 @@ router.delete('/:id/call-logs/:logId', canView, async (req, res) => {
 router.get('/:id/analytics', canView, async (req, res) => {
   try {
     const scope = await logScope(req, { sheetId: req.query.sheet_id });
-    if (!scope) return res.status(400).json({ error: 'sheet_id is required.' });
     const { where, params } = scope;
     const stats = `
       COUNT(*)::int AS total_calls,

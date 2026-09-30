@@ -4,7 +4,7 @@ import { HotTable } from '@handsontable/react';
 import { registerAllModules } from 'handsontable/registry';
 import Handsontable from 'handsontable';
 import { useAuth } from '../AuthContext';
-import { ArrowLeft, Check, Download, MessageSquare, History, Loader2, AlertTriangle, UserCheck } from 'lucide-react';
+import { ArrowLeft, Check, Download, MessageSquare, History, Loader2, AlertTriangle } from 'lucide-react';
 import Softphone from '../components/Softphone';
 import CallHistory from '../components/CallHistory';
 import ScheduledCalls from '../components/ScheduledCalls';
@@ -57,9 +57,6 @@ export default function SpreadsheetView() {
   const [comments, setComments] = useState([]);
   const [commentCell, setCommentCell] = useState(null); // { row, col }
   const [modal, setModal] = useState(null); // 'comments' | 'activity' | 'history' | 'scheduled' | 'analytics'
-  // Agents in a sheet with an Agent column only get their rows: the real
-  // (original) row numbers shown, in order. null = every row.
-  const [rowList, setRowList] = useState(null);
   const [error, setError] = useState('');
   const [saveStatus, setSaveStatus] = useState('saved'); // 'saving' | 'saved' | 'error'
   const [undoToast, setUndoToast] = useState('');
@@ -102,21 +99,8 @@ export default function SpreadsheetView() {
   };
   const headerByColRef = useRef({}); // col -> lowercase header text of row 0
   const dropdownColsRef = useRef({}); // col -> option list
-  const agentColRef = useRef(null); // the sheet's Agent column (locked for agents)
   const pendingSaves = useRef(0);
   const timers = useRef({});
-
-  // Grid rows vs. real sheet rows. With a filtered (agent) view the grid shows
-  // only rowList, so grid row d is sheet row rowList[d]. Styles, comments,
-  // cursors and call-log badges are all keyed by the real row number; only
-  // grid positions (data, selection) use display rows.
-  const rowMapRef = useRef({ list: null, rev: null });
-  const toOrig = (d) => (rowMapRef.current.list ? rowMapRef.current.list[d] : d);
-  const toDisp = (o) => {
-    if (!rowMapRef.current.rev) return o;
-    const d = rowMapRef.current.rev.get(Number(o));
-    return d === undefined ? null : d;
-  };
 
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
   // Writes carry our socket id so the server doesn't echo our own change back.
@@ -124,8 +108,8 @@ export default function SpreadsheetView() {
   const hot = () => hotRef.current && hotRef.current.hotInstance;
   const sheetUrl = `/api/spreadsheets/${spreadsheetId}/sheets/${activeSheetId}`;
 
-  // Everyone who can open a sheet edits cells; agents only their own rows
-  // (the server enforces it). Admins and owners also manage structure and tabs.
+  // Everyone who can open a sheet edits cells (agents: not the header row; the
+  // server enforces it). Admins and owners also manage structure and tabs.
   const canEdit = !!access;
   const canManage = access === 'admin' || access === 'owner';
   const isAgent = access === 'agent';
@@ -236,19 +220,12 @@ export default function SpreadsheetView() {
         return;
       }
 
-      // Filtered view: grid rows are the agent's rows, in sheet order.
-      const list = Array.isArray(cellData.visibleRows) ? cellData.visibleRows : null;
-      rowMapRef.current = { list, rev: list ? new Map(list.map((o, d) => [o, d])) : null };
-      setRowList(list);
-      agentColRef.current = cellData.agentCol ?? null;
-
       headerByColRef.current = {};
       let maxRow = -1;
       let maxCol = -1;
       cells.forEach((c) => {
         if (c.row_index === 0) headerByColRef.current[c.col_index] = String(c.value || '').trim().toLowerCase();
-        const d = toDisp(c.row_index);
-        if (d > maxRow) maxRow = d;
+        if (c.row_index > maxRow) maxRow = c.row_index;
         if (c.col_index > maxCol) maxCol = c.col_index;
       });
       mergeDropdownColumns(dropdownSource);
@@ -271,13 +248,11 @@ export default function SpreadsheetView() {
       setRowHeights((layoutData && layoutData.rowHeights) || {});
 
       if (maxRow + 1 > MAX_ROWS) showError(`This sheet has ${maxRow + 1} rows; only the first ${MAX_ROWS} are shown.`);
-      // A filtered view is exactly the agent's rows (no blank rows to type into).
-      const rows = list ? list.length : Math.min(Math.max(MIN_ROWS, maxRow + 1), MAX_ROWS);
+      const rows = Math.min(Math.max(MIN_ROWS, maxRow + 1), MAX_ROWS);
       const cols = Math.min(Math.max(MIN_COLS, maxCol + 1), MAX_COLS);
       const grid = Array.from({ length: rows }, () => Array(cols).fill(''));
       cells.forEach((cell) => {
-        const d = toDisp(cell.row_index);
-        if (d !== null && d < rows && cell.col_index < cols) grid[d][cell.col_index] = cell.value || '';
+        if (cell.row_index < rows && cell.col_index < cols) grid[cell.row_index][cell.col_index] = cell.value || '';
       });
       setGridData(grid);
 
@@ -375,9 +350,7 @@ export default function SpreadsheetView() {
     });
     s.on('cells-batch-changed', (data) => {
       if (!hot() || !Array.isArray(data.cells)) return;
-      const changes = data.cells
-        .map((c) => [toDisp(c.row), c.col, c.value])
-        .filter(([d]) => d !== null);
+      const changes = data.cells.map((c) => [c.row, c.col, c.value]);
       if (changes.length) {
         hot().setDataAtCell(changes, 'remote');
         growColumnsRef.current(changes);
@@ -414,15 +387,10 @@ export default function SpreadsheetView() {
     s.on('comment-deleted', (data) => {
       if (data.sheetId === activeSheetIdRef.current) setComments((prev) => prev.filter((c) => c.id !== data.commentId));
     });
-    // Rows were inserted/deleted or reassigned between agents: reload (the
-    // re-join below also recomputes which rows this viewer may see).
+    // Rows or columns were inserted/deleted: reload.
     s.on('sheet-reload', (data) => {
       setReloadKey((k) => k + 1);
-      if (data && data.updatedBy) {
-        showError(data.reason === 'agents'
-          ? `${data.updatedBy} reassigned rows — sheet reloaded.`
-          : `${data.updatedBy} inserted or deleted rows/columns — sheet reloaded.`);
-      }
+      if (data && data.updatedBy) showError(`${data.updatedBy} inserted or deleted rows/columns — sheet reloaded.`);
     });
     s.on('sheets-changed', loadSheets);
     s.on('cursor-moved', (data) => {
@@ -466,8 +434,7 @@ export default function SpreadsheetView() {
     if (!changes || NON_USER_SOURCES.includes(source) || !activeSheetId) return;
     const cells = changes
       .filter(([, , oldValue, newValue]) => oldValue !== newValue)
-      .map(([row, col, , value]) => ({ row_index: toOrig(row), col_index: col, value: value ?? '' }))
-      .filter((c) => c.row_index !== undefined);
+      .map(([row, col, , value]) => ({ row_index: row, col_index: col, value: value ?? '' }));
     if (cells.length > 0) save(`${sheetUrl}/cells`, 'PUT', { cells }, 'Failed to save your edit.');
     growColumnsFor(changes.map(([row, col, , value]) => [row, col, value]));
   };
@@ -482,21 +449,20 @@ export default function SpreadsheetView() {
     if (ok) setSaveStatus('saved');
   };
 
-  // Softphone writes times/outcomes into the grid (by real row); saved like any edit.
+  // Softphone writes times/outcomes into the grid; saved like any edit.
   const onSaveTimeToCell = useCallback((row, col, value) => {
-    const d = toDisp(row);
-    if (hot() && canEdit && d !== null) hot().setDataAtCell(d, col, value, 'softphone');
+    if (hot() && canEdit && row !== null) hot().setDataAtCell(row, col, value, 'softphone');
   }, [canEdit]);
 
-  // Cells an agent may not change: the header row and the Agent column.
-  const isLockedForAgent = (displayRow, col) => isAgent && (toOrig(displayRow) === 0 || col === agentColRef.current);
+  // Cells an agent may not change: the header row (it names the call columns).
+  const isLockedForAgent = (row) => isAgent && row === 0;
 
   // Drops user edits the server would reject, so the grid never shows them.
   const beforeChange = (changes, source) => {
     if (NON_USER_SOURCES.includes(source)) return true;
     if (!canEdit) return false;
     changes.forEach((ch, i) => {
-      if (ch && (toOrig(ch[0]) === undefined || isLockedForAgent(ch[0], ch[1]))) changes[i] = null;
+      if (ch && isLockedForAgent(ch[0])) changes[i] = null;
     });
     return true;
   };
@@ -513,8 +479,7 @@ export default function SpreadsheetView() {
 
   const cellRenderer = useMemo(() => function renderCell(instance, td, r, c, prop, value, cellProperties) {
     Handsontable.renderers.TextRenderer.call(this, instance, td, r, c, prop, value, cellProperties);
-    const o = toOrig(r); // styles, comments, badges and cursors use real rows
-    const key = `${o}:${c}`;
+    const key = `${r}:${c}`;
     const style = stylesRef.current[key];
     const s = td.style;
     s.fontWeight = style && style.bold ? '700' : '';
@@ -523,20 +488,20 @@ export default function SpreadsheetView() {
     // The highlight fills the cell and wins over the fill color.
     s.backgroundColor = style && style.highlighted
       ? (style.highlightColor || 'var(--cell-highlight)')
-      : ((style && style.background) || (o === 0 ? 'var(--accent-soft)' : ''));
+      : ((style && style.background) || (r === 0 ? 'var(--accent-soft)' : ''));
     s.outline = cursorCellsRef.current.has(key) ? '2px solid var(--accent)' : '';
     const cls = td.classList;
     cls.toggle('cell-has-comment', !!commentsByCellRef.current[key]);
     cls.toggle('cell-dropdown', cellProperties.type === 'dropdown');
-    cls.toggle('cell-locked', !!cellProperties.readOnly && o !== 0);
-    cls.toggle('cell-has-call-log', c === 0 && o > 0 && callLogRowsRef.current.has(o));
+    cls.toggle('cell-locked', !!cellProperties.readOnly && r !== 0);
+    cls.toggle('cell-has-call-log', c === 0 && r > 0 && callLogRowsRef.current.has(r));
   }, []);
 
   // Shared per-cell settings. Dropdown settings are built once per column/option list.
   const cellMeta = useRef({ locked: { readOnly: true }, editable: { readOnly: false }, dropdown: {} });
   const cellsRenderer = useCallback((row, col) => {
     const m = cellMeta.current;
-    if (lockedRef.current(row, col)) return m.locked;
+    if (lockedRef.current(row)) return m.locked;
     const source = dropdownColsRef.current[col];
     if (!source || source.length === 0) return m.editable;
     let d = m.dropdown[col];
@@ -558,8 +523,8 @@ export default function SpreadsheetView() {
     const [[r1, c1, r2, c2]] = sel;
     const cells = [];
     for (let r = Math.max(0, Math.min(r1, r2)); r <= Math.max(r1, r2); r++) {
-      if (isAgent && toOrig(r) === 0) continue; // agents can't format the header
-      for (let c = Math.max(0, Math.min(c1, c2)); c <= Math.max(c1, c2); c++) cells.push({ row_index: toOrig(r), col_index: c });
+      if (isAgent && r === 0) continue; // agents can't format the header
+      for (let c = Math.max(0, Math.min(c1, c2)); c <= Math.max(c1, c2); c++) cells.push({ row_index: r, col_index: c });
     }
     return cells;
   };
@@ -618,9 +583,8 @@ export default function SpreadsheetView() {
 
   // ---- Comments ----
 
-  // `row` is a grid row; the comment is stored against the real sheet row.
   const openCommentOnCell = (row, col) => {
-    setCommentCell({ row: toOrig(row), col });
+    setCommentCell({ row, col });
     setModal('comments');
     if (hot()) hot().selectCell(row, col);
   };
@@ -654,13 +618,12 @@ export default function SpreadsheetView() {
 
   // ---- Softphone helpers ----
 
-  // Phone number from a (real) row's first phone-like column.
+  // Phone number from a row's first phone-like column.
   const phoneForRow = (row) => {
-    const d = row === null ? null : toDisp(row);
-    if (d === null || !hot()) return '';
+    if (row === null || !hot()) return '';
     for (const [col, header] of Object.entries(headerByColRef.current)) {
       if ((callColumns.phone || []).some((h) => header.includes(h))) {
-        const val = hot().getDataAtCell(d, Number(col));
+        const val = hot().getDataAtCell(row, Number(col));
         if (val) return String(val);
       }
     }
@@ -693,23 +656,22 @@ export default function SpreadsheetView() {
     if (!sel || sel.length === 0) return;
     const [[row, col]] = sel;
     const header = headerByColRef.current[col] || '';
-    if (toOrig(row) >= 1 && !isLockedForAgent(row, col) && (callColumns.timeShortcut || []).some((tc) => header.includes(tc))) {
+    if (row >= 1 && (callColumns.timeShortcut || []).some((tc) => header.includes(tc))) {
       hot().setDataAtCell(row, col, clockTime(), 'shortcut');
     }
   };
 
   const onMouseDown = (event, coords) => {
     if (!coords || coords.row < 0 || coords.col < 0) return;
-    const orig = toOrig(coords.row);
     // Phone badge in column A opens that row's call history.
-    if (coords.col === 0 && orig > 0 && callLogRowsRef.current.has(orig)) {
-      setSelectedRowForCall(orig);
+    if (coords.col === 0 && coords.row > 0 && callLogRowsRef.current.has(coords.row)) {
+      setSelectedRowForCall(coords.row);
       setModal('history');
       return;
     }
     // A single click on a dropdown cell opens the pick list right away.
     const source = dropdownColsRef.current[coords.col];
-    if (!canEdit || isLockedForAgent(coords.row, coords.col) || !source || source.length === 0 || !hot()._getEditorManager) return;
+    if (!canEdit || isLockedForAgent(coords.row) || !source || source.length === 0 || !hot()._getEditorManager) return;
     hot().selectCell(coords.row, coords.col);
     hot()._getEditorManager().openEditor('', event);
   };
@@ -718,12 +680,11 @@ export default function SpreadsheetView() {
   const onAfterSelectionEnd = (row, col) => {
     // Throttled: with 100 people in a sheet every cursor event fans out to all of them.
     const now = Date.now();
-    const orig = toOrig(row);
     if (socket && now - lastCursorEmit.current > 250) {
       lastCursorEmit.current = now;
-      socket.emit('cursor-move', { row: orig, col });
+      socket.emit('cursor-move', { row, col });
     }
-    if (orig > 0) setSelectedRowForCall(orig);
+    if (row > 0) setSelectedRowForCall(row);
   };
 
   const showToast = (msg) => flash('undo', setUndoToast, msg, 1500);
@@ -802,15 +763,6 @@ export default function SpreadsheetView() {
 
       {error && <div className="access-banner readonly">{error}</div>}
       {undoToast && <div className="undo-toast">{undoToast}</div>}
-      {rowList && (
-        <div className="access-banner commenter">
-          <UserCheck size={14} />{' '}
-          {user.full_name
-            ? `Showing your ${rowList.length - 1} row${rowList.length === 2 ? '' : 's'} — where the Agent column is "${user.full_name}".`
-            : 'No rows are assigned to you because your account has no full name. Ask an admin to set it.'}
-        </div>
-      )}
-
       <Softphone
         socket={socket}
         spreadsheetId={spreadsheetId}
@@ -858,8 +810,7 @@ export default function SpreadsheetView() {
           colHeaders={colLabel}
           minCols={Math.min(fillCols, MAX_COLS)}
           // Real sheet row numbers, also in an agent's filtered view.
-          rowHeaders={rowList ? (i) => (rowList[i] ?? i) + 1 : true}
-          maxRows={rowList ? rowList.length : Infinity}
+          rowHeaders
           width="100%"
           height="100%"
           fixedRowsTop={1}
@@ -931,8 +882,7 @@ export default function SpreadsheetView() {
           onAdd={addComment}
           onDelete={deleteComment}
           onJump={(c) => {
-            const d = toDisp(c.row_index);
-            if (hot() && d !== null) hot().selectCell(d, c.col_index);
+            if (hot()) hot().selectCell(c.row_index, c.col_index);
             closeModal();
           }}
           onClose={() => { closeModal(); setCommentCell(null); }}

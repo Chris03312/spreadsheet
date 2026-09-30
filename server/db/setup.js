@@ -94,7 +94,6 @@ const schema = `
   UPDATE users SET role = 'agent' WHERE role NOT IN ('admin', 'agent');
   ALTER TABLE users ALTER COLUMN role SET DEFAULT 'agent';
   ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'agent'));
-  -- Full name is what the "Agent" column of a spreadsheet is matched against.
   ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(100);
   -- Migration: SIP password for the agent's browser phone (written into Asterisk's
   -- pjsip config by the deploy script; handed only to the agent it belongs to)
@@ -159,8 +158,7 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_cells_spreadsheet ON cells(spreadsheet_id);
   CREATE INDEX IF NOT EXISTS idx_cells_sheet ON cells(sheet_id);
   CREATE INDEX IF NOT EXISTS idx_cells_position ON cells(spreadsheet_id, sheet_id, row_index, col_index);
-  -- "Which rows are agent X's?" lookups on the Agent column.
-  CREATE INDEX IF NOT EXISTS idx_cells_agent_lookup ON cells(sheet_id, col_index, lower(trim(value)));
+  DROP INDEX IF EXISTS idx_cells_agent_lookup; -- was for per-agent row lookups (removed)
   CREATE INDEX IF NOT EXISTS idx_comments_spreadsheet ON cell_comments(spreadsheet_id);
   CREATE INDEX IF NOT EXISTS idx_styles_sheet ON cell_styles(spreadsheet_id, sheet_id);
   CREATE INDEX IF NOT EXISTS idx_dropdowns_header ON column_dropdowns(column_header);
@@ -238,12 +236,10 @@ const schema = `
     "talkStartTime": ["talk start time"],
     "endTime": ["end time"],
     "outcome": ["call result", "call status", "outcome"],
-    "timeShortcut": ["dialing time", "ring time", "customer pickup time", "talk start time", "end time"],
-    "agent": ["agent", "agent name"]
+    "timeShortcut": ["dialing time", "ring time", "customer pickup time", "talk start time", "end time"]
   }') ON CONFLICT (key) DO NOTHING;
-  -- Agent column headers (exact match): agents only see rows with their full name there.
-  UPDATE settings SET value = value || '{"agent": ["agent", "agent name"]}'
-  WHERE key = 'call_columns' AND NOT value ? 'agent';
+  -- Migration: agents see every row now; the Agent column setting is gone.
+  UPDATE settings SET value = value - 'agent' WHERE key = 'call_columns' AND value ? 'agent';
 `;
 
 // One-time move of the old file/.env Asterisk config into the settings table.

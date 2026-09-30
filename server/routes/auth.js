@@ -8,7 +8,6 @@ const { getAsteriskConfig } = require('../lib/settings');
 const router = express.Router();
 const ROLES = ['admin', 'agent'];
 const USER_FIELDS = 'id, username, full_name, email, role, sip_extension, created_at';
-// Full name is what a spreadsheet's Agent column is matched against.
 const cleanFullName = (v) => (v === undefined ? undefined : String(v ?? '').trim().slice(0, 100) || null);
 
 function signToken(user) {

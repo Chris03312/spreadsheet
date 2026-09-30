@@ -1,10 +1,8 @@
 // Cell comments. Mounted under /api/spreadsheets behind `authenticate`.
-// Agents only see and comment on rows they can see (lib/rows.js).
 const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
-const { visibleRows, onlyVisible } = require('../lib/rows');
-const { cellRef, logActivity, sheetBelongsTo, broadcastToSheet, rowFilters, notifyAdmins } = require('../lib/cells');
+const { cellRef, logActivity, sheetBelongsTo, broadcastToSheet, notifyAdmins } = require('../lib/cells');
 
 const router = express.Router();
 const canView = requireSpreadsheetAccess('view');
@@ -22,8 +20,7 @@ router.get('/:id/comments', canView, async (req, res) => {
        ORDER BY c.created_at`,
       [req.params.id, sheetId]
     );
-    const visible = await visibleRows(req.user, req.spreadsheetAccess, req.params.id, sheetId);
-    res.json(onlyVisible(result.rows, visible));
+    res.json(result.rows);
   } catch (err) {
     console.error('List comments error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -41,10 +38,6 @@ router.post('/:id/comments', canView, async (req, res) => {
     if (!(await sheetBelongsTo(req.params.id, sheet_id))) {
       return res.status(404).json({ error: 'Sheet not found.' });
     }
-    const visible = await visibleRows(req.user, req.spreadsheetAccess, req.params.id, sheet_id);
-    if (visible && !visible.rows.has(row)) {
-      return res.status(403).json({ error: 'You can only comment on your own rows.' });
-    }
 
     const result = await pool.query(
       `INSERT INTO cell_comments (spreadsheet_id, sheet_id, row_index, col_index, user_id, comment)
@@ -56,7 +49,7 @@ router.post('/:id/comments', canView, async (req, res) => {
 
     const created = { ...result.rows[0], username: req.user.username };
     res.status(201).json(created);
-    broadcastToSheet(req, created.sheet_id, 'comment-added', { comment: created, sheetId: created.sheet_id }, rowFilters.comment);
+    broadcastToSheet(req, created.sheet_id, 'comment-added', { comment: created, sheetId: created.sheet_id });
     notifyAdmins(req, { spreadsheetId: Number(req.params.id), sheetId: created.sheet_id, type: 'comment' });
   } catch (err) {
     console.error('Add comment error:', err);

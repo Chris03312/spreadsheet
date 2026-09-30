@@ -3,8 +3,7 @@ const pool = require('../db/pool');
 // Who can open a spreadsheet (agent-centric model):
 //   'admin' – admins, on every spreadsheet (including agents' own files)
 //   'owner' – whoever created it (an agent's own file is private to them + admins)
-//   'agent' – an admin-created spreadsheet in a campaign the agent is assigned to;
-//             in sheets with an Agent column they only see their own rows (lib/rows.js)
+//   'agent' – an admin-created spreadsheet in a campaign the agent is assigned to
 //   null    – no access (or not found)
 async function getAccess(user, spreadsheetId) {
   const id = Number(spreadsheetId);

@@ -108,7 +108,7 @@ export default function UploadModal({ isAdmin, headers, onDone, onClose }) {
         <h2>Upload Spreadsheet</h2>
         <p className="modal-subtitle">
           {isAdmin
-            ? 'Import an Excel (.xlsx, .xls) or CSV file for a campaign. Each worksheet becomes a tab; agents see their rows via the Agent column.'
+            ? 'Import an Excel (.xlsx, .xls) or CSV file for a campaign. Each worksheet becomes a tab.'
             : 'Upload an Excel (.xlsx, .xls) or CSV file as your own file. Only you and admins can see it.'}
         </p>
         {error && <div className="error-msg">{error}</div>}

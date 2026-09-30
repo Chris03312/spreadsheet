@@ -2,30 +2,26 @@
 // and layout. Mounted under /api/spreadsheets behind `authenticate`.
 //
 // Admins and owners manage everything. Agents (assigned to the spreadsheet's
-// campaign) read and edit cells only in the rows they can see — in sheets
-// with an Agent column, the rows carrying their full name — and never the
-// header row or the Agent column itself. Every write is broadcast to other
-// viewers, trimmed to each viewer's rows.
+// campaign) read and edit every row's cells, but never the header row, which
+// names the columns the softphone uses. Every write is broadcast to other viewers.
 const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
-const { agentColumn, visibleRows, onlyVisible } = require('../lib/rows');
 const {
   cellRef, logActivity, sheetBelongsTo, touchSpreadsheet, upsertCells,
-  shiftSheet, broadcastToSheet, rowFilters, notifyAdmins,
+  shiftSheet, broadcastToSheet, notifyAdmins,
 } = require('../lib/cells');
 
 const router = express.Router();
 const canView = requireSpreadsheetAccess('view');
 const canManage = requireSpreadsheetAccess('manage');
 
-// 404s unless :sheetId belongs to :id; then sets req.visible (see lib/rows.js).
+// 404s unless :sheetId belongs to :id.
 async function sheetParam(req, res, next) {
   try {
     if (!(await sheetBelongsTo(req.params.id, req.params.sheetId))) {
       return res.status(404).json({ error: 'Sheet not found.' });
     }
-    req.visible = await visibleRows(req.user, req.spreadsheetAccess, req.params.id, req.params.sheetId);
     next();
   } catch (err) {
     res.status(500).json({ error: 'Server error.' });
@@ -33,16 +29,10 @@ async function sheetParam(req, res, next) {
 }
 
 // Why an agent may not change these cells, or null if they may.
-// Agents can't touch the header row, the Agent column, or rows they can't see.
+// Agents can't touch the header row.
 function agentEditError(req, cells) {
   if (req.spreadsheetAccess !== 'agent') return null;
-  for (const c of cells) {
-    const row = Number(c.row_index);
-    if (row === 0) return 'The header row can only be changed by an admin.';
-    if (req.visible && Number(c.col_index) === req.visible.agentCol) return 'The Agent column can only be changed by an admin.';
-    if (req.visible && !req.visible.rows.has(row)) return 'You can only change your own rows.';
-  }
-  return null;
+  return cells.some((c) => Number(c.row_index) === 0) ? 'The header row can only be changed by an admin.' : null;
 }
 
 // Runs handler(req, client) in a transaction. The handler returns
@@ -152,26 +142,13 @@ router.delete('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) =>
 
 // ---- Cells ----
 
-// Cells the caller can see, with their real row numbers. `visibleRows` tells
-// the grid which rows to show (null = all), `agentCol` which column is locked.
 router.get('/:id/sheets/:sheetId/cells', canView, sheetParam, async (req, res) => {
   try {
-    const params = [req.params.id, req.params.sheetId];
-    let rowClause = '';
-    if (req.visible) {
-      params.push([...req.visible.rows]);
-      rowClause = 'AND row_index = ANY($3::int[])';
-    }
     const result = await pool.query(
-      `SELECT row_index, col_index, value FROM cells WHERE spreadsheet_id = $1 AND sheet_id = $2 ${rowClause}`,
-      params
+      'SELECT row_index, col_index, value FROM cells WHERE spreadsheet_id = $1 AND sheet_id = $2',
+      [req.params.id, req.params.sheetId]
     );
-    const agentCol = req.visible ? req.visible.agentCol : await agentColumn(req.params.id, req.params.sheetId);
-    res.json({
-      cells: result.rows,
-      visibleRows: req.visible ? [...req.visible.rows].sort((a, b) => a - b) : null,
-      agentCol,
-    });
+    res.json({ cells: result.rows });
   } catch (err) {
     console.error('Load cells error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -191,18 +168,10 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
   await upsertCells(client, req.params.id, req.params.sheetId, list, req.user.id, { skipBlank: false });
   await touchSpreadsheet(req.params.id, client);
 
-  // Header or Agent-column changes move rows between agents: everyone reloads.
-  const agentCol = req.spreadsheetAccess === 'agent' ? null : await agentColumn(req.params.id, req.params.sheetId);
-  const reassigns = list.some((c) => Number(c.row) === 0 || (agentCol !== null && Number(c.col) === agentCol));
-
   return {
     body: { message: 'Cells updated.' },
     after: () => {
-      if (reassigns) {
-        broadcastToSheet(req, req.params.sheetId, 'sheet-reload', { reason: 'agents', updatedBy: req.user.username });
-      } else {
-        broadcastToSheet(req, req.params.sheetId, 'cells-batch-changed', { cells: list, updatedBy: req.user.username }, rowFilters.cells);
-      }
+      broadcastToSheet(req, req.params.sheetId, 'cells-batch-changed', { cells: list, updatedBy: req.user.username });
       notifyAdmins(req, {
         spreadsheetId: Number(req.params.id),
         sheetId: Number(req.params.sheetId),
@@ -246,7 +215,7 @@ router.get('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) 
        FROM cell_styles WHERE spreadsheet_id = $1 AND sheet_id = $2`,
       [req.params.id, req.params.sheetId]
     );
-    res.json(onlyVisible(result.rows, req.visible));
+    res.json(result.rows);
   } catch (err) {
     console.error('List styles error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -279,7 +248,7 @@ router.put('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) 
       styles: styles.map(({ row_index, col_index, bold, italic, color, background }) => ({
         row_index, col_index, bold: !!bold, italic: !!italic, color: color || '', background: background || '',
       })),
-    }, rowFilters.styles);
+    });
     notifyAdmins(req, { spreadsheetId: Number(req.params.id), sheetId: Number(req.params.sheetId), type: 'style-change' });
   } catch (err) {
     console.error('Update styles error:', err);
@@ -303,7 +272,7 @@ router.delete('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, re
     res.json({ message: 'Styles cleared.' });
     broadcastToSheet(req, req.params.sheetId, 'styles-changed', {
       styles: cells.map(({ row_index, col_index }) => ({ row_index, col_index, remove: true })),
-    }, rowFilters.styles);
+    });
   } catch (err) {
     console.error('Clear styles error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -333,7 +302,7 @@ router.put('/:id/sheets/:sheetId/highlight', canView, sheetParam, async (req, re
     res.json({ message: 'Highlight updated.' });
     broadcastToSheet(req, req.params.sheetId, 'styles-changed', {
       styles: cells.map(({ row_index, col_index }) => ({ row_index, col_index, highlighted, highlightColor: highlightColor || '' })),
-    }, rowFilters.styles);
+    });
     notifyAdmins(req, { spreadsheetId: Number(req.params.id), sheetId: Number(req.params.sheetId), type: 'style-change' });
   } catch (err) {
     console.error('Update highlight error:', err);

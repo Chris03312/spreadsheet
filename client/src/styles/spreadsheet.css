@@ -207,7 +207,7 @@
   background-color: var(--accent-soft);
 }
 
-/* Cells an agent can't change (their Agent column). */
+/* Cells an agent can't change (the header row). */
 .handsontable td.cell-locked {
   color: var(--text-secondary);
   background-color: var(--surface-2);

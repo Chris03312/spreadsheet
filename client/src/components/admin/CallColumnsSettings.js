@@ -8,7 +8,6 @@ const FIELDS = [
   ['endTime', 'End time', 'Filled when the call ends'],
   ['outcome', 'Call outcome', 'Filled with Completed / No Answer / Busy'],
   ['timeShortcut', 'Ctrl+Shift+; columns', 'Columns where the shortcut stamps the current time'],
-  ['agent', 'Agent column (exact header)', "Header of the column holding each row's agent full name"],
 ];
 
 const toText = (list) => (list || []).join(', ');
@@ -44,8 +43,7 @@ export default function CallColumnsSettings({ headers }) {
       </div>
       <p className="page-subtitle">
         Header words that identify each column, comma-separated. A column matches when its
-        header (row 1) contains any of the words — except the Agent column, whose header must
-        equal one of the names exactly. Agents only see rows whose Agent cell is their full name.
+        header (row 1) contains any of the words.
       </p>
       {msg && <div className={msg.type === 'error' ? 'error-msg' : 'success-msg'}>{msg.text}</div>}
       <div className="asterisk-conn-grid">

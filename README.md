@@ -9,12 +9,9 @@ work only the rows assigned to them.
 - **Two roles: admin and agent.**
 - **Campaigns:** an admin creates a campaign, uploads its spreadsheets, and assigns agents
   to it (Admin → Campaigns). Agents see the admin's spreadsheets in their campaigns.
-- **Agent rows:** in a sheet with an **Agent** column (header name configurable in
-  Call Settings → Spreadsheet Columns), each agent sees and edits only the rows whose
-  Agent cell equals their **full name** (set on their user card). Rows with an empty Agent
-  cell are admin-only. Sheets without an Agent column are fully visible to the campaign.
-- **Agents can edit cells** in their rows, format them and comment on them. They can't
-  change the header row or the Agent column, insert/delete rows or columns, or manage tabs.
+- **Agents see every row** of the spreadsheets in their campaigns.
+- **Agents can edit cells**, format them and comment on them. They can't change the header
+  row, insert/delete rows or columns, or manage tabs.
 - **Own files:** anyone can create or upload a file of their own. An agent's own files are
   private to them — admins see every agent's files (Dashboard → Agent files).
 - Admins can do everything, everywhere.
@@ -114,12 +111,12 @@ Everything else — users, spreadsheet access, dropdowns, phone extensions, Aste
 
 Open **Admin Panel** from the Dashboard (admin users only):
 
-1. **Users** — create agents and admins (username, **full name** as written in the Agent
-   column, password, phone extension); edit role, full name and extension on each card.
+1. **Users** — create agents and admins (username, **full name**, password, phone
+   extension); edit role, full name and extension on each card.
 2. **Campaigns** — create campaigns and tick which agents work each one.
 3. **Spreadsheets** — every spreadsheet, who's editing it live, and its campaign.
 4. **Dropdowns** — dropdown options, universal or per campaign.
-5. **Call Settings** — softphone column mapping (incl. the Agent column), Asterisk and GoIP.
+5. **Call Settings** — softphone column mapping, Asterisk and GoIP.
 6. **Activity** — live feed of edits.
 
 ## Project Structure

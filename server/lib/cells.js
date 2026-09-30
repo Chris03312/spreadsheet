@@ -138,24 +138,11 @@ async function shiftSheet(client, spreadsheetId, sheetId, axis, index, count) {
 // ---- Live updates ----------------------------------------------------------
 
 // Sends `event` to everyone viewing the sheet except the request's own
-// socket (the browser sends its socket id in X-Socket-Id). `filter` trims the
-// payload to each viewer's visible rows — use one of rowFilters below.
-function broadcastToSheet(req, sheetId, event, payload, filter) {
+// socket (the browser sends its socket id in X-Socket-Id).
+function broadcastToSheet(req, sheetId, event, payload) {
   const { emitToSheet } = require('../socket'); // lazy: socket.js loads after routes
-  emitToSheet(sheetId, event, payload, { exceptSocketId: req.get('X-Socket-Id'), filter });
+  emitToSheet(sheetId, event, payload, { exceptSocketId: req.get('X-Socket-Id') });
 }
-
-// Filters for broadcastToSheet: keep only items in rows the viewer can see.
-const keepRows = (key, rowOf) => (payload, visible) => {
-  if (!visible) return payload;
-  const kept = payload[key].filter((x) => visible.rows.has(Number(rowOf(x))));
-  return kept.length ? { ...payload, [key]: kept } : null;
-};
-const rowFilters = {
-  cells: keepRows('cells', (c) => c.row),
-  styles: keepRows('styles', (s) => s.row_index),
-  comment: (payload, visible) => (!visible || visible.rows.has(payload.comment.row_index) ? payload : null),
-};
 
 function notifyAdmins(req, payload) {
   const io = req.app.get('io');
@@ -175,6 +162,5 @@ module.exports = {
   upsertCells,
   shiftSheet,
   broadcastToSheet,
-  rowFilters,
   notifyAdmins,
 };

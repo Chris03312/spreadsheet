@@ -1,17 +1,14 @@
 // Socket.io: presence, cursors and softphone call events.
 // Data changes (cells, formatting, comments, rows) are saved over REST and
-// broadcast from those routes through emitToSheet(), which filters every
-// message down to the rows each viewer may see.
+// broadcast from those routes through emitToSheet().
 const { Server } = require('socket.io');
 const pool = require('./db/pool');
 const { userFromToken } = require('./middleware/auth');
 const { getAccess } = require('./lib/access');
-const { visibleRows } = require('./lib/rows');
 const { registerCallSocketHandlers } = require('./ari');
 
 let io = null;
-// Viewers per sheet: sheetId -> Map(socketId -> { id, username, full_name, role, access, visible }).
-// `visible` is null (every row) or { rows: Set, agentCol } — see lib/rows.js.
+// Viewers per sheet: sheetId -> Map(socketId -> { id, username, full_name, role, access }).
 const sheetRooms = new Map();
 
 // One entry per user even when they have several tabs open.
@@ -24,14 +21,10 @@ function roomUsers(sheetId) {
 }
 
 // Sends `event` to everyone viewing the sheet except `exceptSocketId`.
-// `filter(payload, visible)` trims the payload to a viewer's rows and returns
-// null when nothing is left for them; omit it for row-less events.
-function emitToSheet(sheetId, event, payload, { exceptSocketId, filter } = {}) {
+function emitToSheet(sheetId, event, payload, { exceptSocketId } = {}) {
   if (!io) return;
-  for (const [socketId, entry] of sheetRooms.get(Number(sheetId)) || []) {
-    if (socketId === exceptSocketId) continue;
-    const data = filter ? filter(payload, entry.visible) : payload;
-    if (data) io.to(socketId).emit(event, data);
+  for (const socketId of (sheetRooms.get(Number(sheetId)) || new Map()).keys()) {
+    if (socketId !== exceptSocketId) io.to(socketId).emit(event, payload);
   }
 }
 
@@ -65,7 +58,6 @@ function createSocketServer(server, allowedOrigins) {
 
     registerCallSocketHandlers(socket);
 
-    // Also sent again after a 'sheet-reload' so row visibility is recomputed.
     socket.on('join-spreadsheet', async (data = {}) => {
       try {
         const spreadsheetId = Number(data.spreadsheetId);
@@ -85,7 +77,6 @@ function createSocketServer(server, allowedOrigins) {
           return;
         }
         const sheetId = rows[0].id;
-        const visible = await visibleRows(socket.user, access, spreadsheetId, sheetId);
 
         leaveSheet(socket);
         if (socket.spreadsheetId && socket.spreadsheetId !== spreadsheetId) {
@@ -97,7 +88,7 @@ function createSocketServer(server, allowedOrigins) {
 
         if (!sheetRooms.has(sheetId)) sheetRooms.set(sheetId, new Map());
         const { id, username, full_name, role } = socket.user;
-        sheetRooms.get(sheetId).set(socket.id, { id, username, full_name, role, access, visible });
+        sheetRooms.get(sheetId).set(socket.id, { id, username, full_name, role, access });
         emitToSheet(sheetId, 'users-update', roomUsers(sheetId));
         socket.emit('access-granted', { access, sheetId });
       } catch (err) {
@@ -106,7 +97,6 @@ function createSocketServer(server, allowedOrigins) {
       }
     });
 
-    // Cursors only reach viewers who can see that row.
     socket.on('cursor-move', (data = {}) => {
       if (!socket.sheetId) return;
       const row = Number(data.row);
@@ -114,10 +104,7 @@ function createSocketServer(server, allowedOrigins) {
       if (!Number.isInteger(row) || !Number.isInteger(col)) return;
       emitToSheet(socket.sheetId, 'cursor-moved', {
         row, col, username: socket.user.username, userId: socket.user.id,
-      }, {
-        exceptSocketId: socket.id,
-        filter: (p, visible) => (!visible || visible.rows.has(row) ? p : null),
-      });
+      }, { exceptSocketId: socket.id });
     });
 
     socket.on('disconnect', () => leaveSheet(socket));

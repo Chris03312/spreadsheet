@@ -9,7 +9,6 @@ const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
 const { getAccess } = require('../lib/access');
-const { visibleRows } = require('../lib/rows');
 const { logActivity, upsertCells } = require('../lib/cells');
 
 const router = express.Router();
@@ -228,7 +227,7 @@ router.get('/:id/my-access', async (req, res) => {
 });
 
 // Duplicate into the caller's own file: all sheets, cells, styles and column
-// widths. Agents only copy the rows they can see (renumbered from the top).
+// widths.
 router.post('/:id/duplicate', requireSpreadsheetAccess('view'), (req, res) => {
   createInTransaction(res, 'Duplicate spreadsheet', async (client) => {
     const orig = (await client.query('SELECT name, description, campaign_id FROM spreadsheets WHERE id = $1', [req.params.id])).rows[0];
@@ -248,25 +247,18 @@ router.post('/:id/duplicate', requireSpreadsheetAccess('view'), (req, res) => {
         'INSERT INTO sheets (spreadsheet_id, name, position) VALUES ($1, $2, $3) RETURNING id',
         [newId, sheet.name, sheet.position]
       );
-      // Row mapping old -> new: identity for full access, compacted for agents.
-      const visible = await visibleRows(req.user, req.spreadsheetAccess, req.params.id, sheet.id);
-      const oldRows = visible ? [...visible.rows].sort((a, b) => a - b) : null;
-      // SQL join that renumbers rows; `n` is the placeholder number of its first array.
-      const remap = (n) => (oldRows ? `JOIN unnest($${n}::int[], $${n + 1}::int[]) AS m(old_row, new_row) ON m.old_row = t.row_index` : '');
-      const newRow = oldRows ? 'm.new_row' : 't.row_index';
-      const remapArgs = oldRows ? [oldRows, oldRows.map((_, i) => i)] : [];
       const params = [newId, ns.rows[0].id, req.params.id, sheet.id];
       await client.query(
         `INSERT INTO cells (spreadsheet_id, sheet_id, row_index, col_index, value, updated_by, updated_at)
-         SELECT $1, $2, ${newRow}, t.col_index, t.value, $5, NOW()
-         FROM cells t ${remap(6)} WHERE t.spreadsheet_id = $3 AND t.sheet_id = $4`,
-        [...params, req.user.id, ...remapArgs]
+         SELECT $1, $2, row_index, col_index, value, $5, NOW()
+         FROM cells WHERE spreadsheet_id = $3 AND sheet_id = $4`,
+        [...params, req.user.id]
       );
       await client.query(
         `INSERT INTO cell_styles (spreadsheet_id, sheet_id, row_index, col_index, bold, italic, color, background, highlighted, highlight_color)
-         SELECT $1, $2, ${newRow}, t.col_index, t.bold, t.italic, t.color, t.background, t.highlighted, t.highlight_color
-         FROM cell_styles t ${remap(5)} WHERE t.spreadsheet_id = $3 AND t.sheet_id = $4`,
-        [...params, ...remapArgs]
+         SELECT $1, $2, row_index, col_index, bold, italic, color, background, highlighted, highlight_color
+         FROM cell_styles WHERE spreadsheet_id = $3 AND sheet_id = $4`,
+        params
       );
       await client.query(
         `INSERT INTO spreadsheet_layouts (spreadsheet_id, sheet_id, layout_type, index, size)
