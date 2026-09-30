@@ -4,3 +4,4 @@ client/build/
 .env
 server/asterisk-config.json
 .claude/
+server/asterisk/

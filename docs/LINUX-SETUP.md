@@ -63,6 +63,7 @@ the agents' bookmarks all use this IP, and they break if it ever changes.
 
 ```bash
 sudo adduser --system --group --home /var/lib/spreadsheet spreadsheet
+sudo mkdir -p /var/lib/spreadsheet && sudo chown spreadsheet:spreadsheet /var/lib/spreadsheet
 ```
 
 ✔ **Check:** `timedatectl` shows `Asia/Manila`; `ip -br a` shows `192.168.3.36`.
