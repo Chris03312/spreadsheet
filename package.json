@@ -6,12 +6,15 @@
     "server": "cross-env PORT=5000 node server/index.js",
     "client": "cd client && cross-env PORT=3000 npm start",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "build": "cd client && npm run build",
+    "start": "node server/index.js",
+    "serve": "npm run build && npm start",
     "db:setup": "node server/db/setup.js",
+    "db:backup": "bash scripts/backup-db.sh",
     "test:smoke": "node server/test/smoke.js",
     "db:create-admin": "node server/db/create-admin.js"
   },
   "dependencies": {
-    "ari-client": "^2.2.0",
     "bcryptjs": "^2.4.3",
     "compression": "^1.8.1",
     "concurrently": "^8.2.2",

@@ -1,6 +1,6 @@
-// Scheduled callbacks and batch ("power") dialing. Calls always ring the
-// requesting agent's own admin-assigned extension. Agents see and change only
-// their own entries; admins see everyone's.
+// Scheduled callbacks and batch ("power") dialing. Calls always go out through
+// the requesting agent's own CallGate phone. Agents see and change only their
+// own entries; admins see everyone's.
 const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
@@ -27,23 +27,17 @@ async function ownEntry(req, res) {
   return rows[0];
 }
 
-function requireExtension(req, res) {
-  if (req.user.sip_extension) return true;
-  res.status(400).json({ error: 'No phone extension is assigned to your account. Ask an admin to set one.' });
-  return false;
-}
-
 async function insertCalls(req, spreadsheetId, sheetId, items) {
   const valid = items.filter((i) => i.phone_number && i.call_at && !isNaN(new Date(i.call_at).getTime()));
   if (valid.length === 0) return [];
   const result = await pool.query(
     `INSERT INTO scheduled_calls
-       (spreadsheet_id, sheet_id, row_index, phone_number, user_id, sip_extension, call_at, notes)
-     SELECT $1, $2, r, p, $3, $4, t, n
-     FROM unnest($5::int[], $6::text[], $7::timestamptz[], $8::text[]) AS x(r, p, t, n)
+       (spreadsheet_id, sheet_id, row_index, phone_number, user_id, call_at, notes)
+     SELECT $1, $2, r, p, $3, t, n
+     FROM unnest($4::int[], $5::text[], $6::timestamptz[], $7::text[]) AS x(r, p, t, n)
      RETURNING *`,
     [
-      spreadsheetId, sheetId, req.user.id, req.user.sip_extension,
+      spreadsheetId, sheetId, req.user.id,
       valid.map((i) => (Number.isInteger(i.rowIndex) ? i.rowIndex : null)),
       valid.map((i) => String(i.phone_number).trim().slice(0, 50)),
       valid.map((i) => new Date(i.call_at)),
@@ -91,7 +85,6 @@ router.post('/', async (req, res) => {
     const items = Array.isArray(req.body) ? req.body : [req.body];
     if (items.length === 0) return res.status(400).json({ error: 'Nothing to schedule' });
     const { spreadsheetId, sheetId } = items[0];
-    if (!requireExtension(req, res)) return;
     if (!(await allowed(req, res, spreadsheetId))) return;
     res.status(201).json(await insertCalls(req, spreadsheetId, sheetId, items));
   } catch (err) {
@@ -108,7 +101,6 @@ router.post('/batch-dial', async (req, res) => {
     if (!Array.isArray(rows) || rows.length === 0) {
       return res.status(400).json({ error: 'No rows provided' });
     }
-    if (!requireExtension(req, res)) return;
     if (!(await allowed(req, res, spreadsheetId))) return;
     // Stagger call_at by a millisecond so they're dialed in list order.
     const now = Date.now();

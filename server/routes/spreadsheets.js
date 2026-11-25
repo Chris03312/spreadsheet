@@ -10,6 +10,8 @@ const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
 const { getAccess } = require('../lib/access');
 const { logActivity, upsertCells } = require('../lib/cells');
+const { getSetting } = require('../lib/settings');
+const { prepareImportSheets } = require('../lib/importClean');
 
 const router = express.Router();
 const isAdmin = (user) => user.role === 'admin';
@@ -66,13 +68,13 @@ async function campaignFor(req, res) {
 }
 
 // Runs `fn(client)` in a transaction and returns the new spreadsheet (with names).
-async function createInTransaction(res, label, fn) {
+async function createInTransaction(res, label, fn, extra = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const id = await fn(client);
     await client.query('COMMIT');
-    res.status(201).json(await byId(id));
+    res.status(201).json({ ...(await byId(id)), ...extra });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error(`${label} error:`, err);
@@ -129,6 +131,13 @@ router.post('/upload', async (req, res) => {
   const campaign = await campaignFor(req, res);
   if (!campaign.ok) return;
   const displayName = String(name).trim().slice(0, 255);
+  // Normalize phone columns, flag duplicates and keep every tab inside the
+  // grid's 10,000-row editing limit. The report rides back with the new file.
+  const callColumns = await getSetting('call_columns', {}).catch(() => ({}));
+  const phoneFragments = (callColumns.phone && callColumns.phone.length)
+    ? callColumns.phone
+    : ['phone', 'mobile', 'cell', 'number'];
+  const { sheets: preparedSheets, report } = prepareImportSheets(sheets, phoneFragments);
   createInTransaction(res, 'Upload spreadsheet', async (client) => {
     const id = await createWithSheets(
       client,
@@ -138,11 +147,11 @@ router.post('/upload', async (req, res) => {
         createdBy: req.user.id,
         campaignId: campaign.id,
       },
-      sheets
+      preparedSheets
     );
     await logActivity(id, req.user.id, 'upload', `Uploaded "${displayName}"`, client);
     return id;
-  });
+  }, { import_report: report });
 });
 
 router.get('/:id', requireSpreadsheetAccess('view'), async (req, res) => {

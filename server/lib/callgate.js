@@ -1,0 +1,84 @@
+// CallGate (github.com/call-gate-app/android-app): the agent's own Android phone
+// with a SIM places the call. Each agent sets the phone's address and login
+// (from the app's Settings -> Server) in the softphone; it's stored on their user row.
+// The voice stays on that phone — nothing goes through the browser or Asterisk.
+const pool = require('../db/pool');
+const { decryptSecret } = require('./crypto');
+
+// The agent's phone ({ url, user, password, hookToken }), or null when they haven't set one.
+async function getCallgate(userId) {
+  if (!userId) return null;
+  const { rows } = await pool.query(
+    `SELECT callgate_url AS url, callgate_user AS user, callgate_password AS password, callgate_hook_token AS "hookToken"
+     FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (!rows[0] || !rows[0].url) return null;
+  return { ...rows[0], password: decryptSecret(rows[0].password) };
+}
+
+// POST /calls starts a call ({ call: { phoneNumber } }), DELETE /calls ends the active one.
+async function callgate(phone, method, body, path = '/calls') {
+  let res;
+  try {
+    res = await fetch(`${phone.url}/api/v1${path}`, {
+      method,
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    throw new Error(`Cannot reach your CallGate phone at ${phone.url}. Is its server on (not "Offline")?`);
+  }
+  if (method === 'DELETE' && res.status === 404) return res; // no active call: already ended on the phone
+  if (res.status === 401) throw new Error('Your CallGate phone rejected the username/password.');
+  if (!res.ok) throw new Error(`Your CallGate phone answered with an error (HTTP ${res.status}).`);
+  return res;
+}
+
+// Base address the phones post call events to: CALLGATE_WEBHOOK_URL in .env. CallGate only
+// accepts https:// with a certificate Android trusts (not self-signed), e.g. a real domain.
+const webhookBase = (process.env.CALLGATE_WEBHOOK_URL || '').replace(/\/+$/, '');
+
+const CALL_EVENTS = ['call:ringing', 'call:started', 'call:ended'];
+
+// Has the phone post ringing/answered/ended events to this agent's webhook URL.
+// Fixed ids make saving again replace each webhook instead of adding duplicates.
+async function registerCallgateWebhooks(phone, hookToken, events = CALL_EVENTS) {
+  if (!webhookBase) throw new Error('Call events are off: CALLGATE_WEBHOOK_URL is not set on the server.');
+  const results = await Promise.all(events.map(async (event) => {
+    let res;
+    try {
+      res = await fetch(`${phone.url}/api/v1/webhooks`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: `callcenter-${event}`, event, url: `${webhookBase}/api/callgate/webhook/${hookToken}` }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (err) {
+      return { event, ok: false, error: `Cannot reach your CallGate phone at ${phone.url}.` };
+    }
+    if (res.ok) return { event, ok: true };
+    if (res.status === 401) return { event, ok: false, error: 'Your CallGate phone rejected the username/password.' };
+    const data = await res.json().catch(() => ({}));
+    return { event, ok: false, error: data.message || `HTTP ${res.status}` };
+  }));
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length === results.length) throw new Error(failed[0].error || 'The phone refused the call webhooks.');
+  return results;
+}
+
+// Backwards-compatible single-event registration (used only by older callers).
+const registerCallgateWebhook = (phone, hookToken, event = 'call:ended') =>
+  registerCallgateWebhooks(phone, hookToken, [event]);
+
+// Reachable + login accepted: listing webhooks needs auth and changes nothing on the phone.
+const checkCallgate = (phone) => callgate(phone, 'GET', null, '/webhooks');
+
+module.exports = { getCallgate, callgate, checkCallgate, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };

@@ -3,15 +3,17 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
-import AsteriskSettings from '../components/AsteriskSettings';
+import AgentReports from '../components/AgentReports';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
 import UsersTab from '../components/admin/UsersTab';
 import SpreadsheetsTab from '../components/admin/SpreadsheetsTab';
 import DropdownsTab from '../components/admin/DropdownsTab';
 import CampaignsTab from '../components/admin/CampaignsTab';
 import ActivityTab from '../components/admin/ActivityTab';
+import LiveFloor from '../components/admin/LiveFloor';
+import DoNotCallSettings from '../components/admin/DoNotCallSettings';
 import { connectSocket } from '../lib/socket';
-import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone } from 'lucide-react';
+import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3 } from 'lucide-react';
 
 const TABS = [
   { key: 'users', label: 'Users', icon: Users },
@@ -19,6 +21,8 @@ const TABS = [
   { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet },
   { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks },
   { key: 'calls', label: 'Call Settings', icon: Server },
+  { key: 'live', label: 'Live Floor', icon: Radio },
+  { key: 'reports', label: 'Reports', icon: BarChart3 },
   { key: 'activity', label: 'Activity', icon: Activity },
 ];
 
@@ -205,10 +209,20 @@ export default function AdminPanel() {
         {activeTab === 'calls' && (
           <div className="admin-tab-body">
             <section className="admin-section">
-              <h2>Asterisk Configuration</h2>
-              <p className="page-subtitle">Each agent's phone extension is set on their card in the Users tab.</p>
+              <h2>Call Settings</h2>
+              <p className="page-subtitle">Choose which spreadsheet columns the softphone reads and fills. Agents connect their own CallGate phone in the softphone's settings.</p>
               <CallColumnsSettings headers={headers} />
-              <AsteriskSettings headers={headers} />
+              <DoNotCallSettings headers={headers} />
+            </section>
+          </div>
+        )}
+        {activeTab === 'live' && <LiveFloor headers={headers} />}
+        {activeTab === 'reports' && (
+          <div className="admin-tab-body">
+            <section className="admin-section">
+              <h2>Call Reports</h2>
+              <p className="page-subtitle">Answer rates, talk time and campaign activity from saved call logs.</p>
+              <AgentReports headers={headers} />
             </section>
           </div>
         )}

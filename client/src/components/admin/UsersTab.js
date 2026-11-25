@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
-import { UserPlus, Trash2, Loader2, Search, Phone, Megaphone } from 'lucide-react';
+import { UserPlus, Trash2, Loader2, Search, Megaphone } from 'lucide-react';
 
 const ROLE_OPTIONS = [
   ['agent', 'Agent'],
   ['admin', 'Admin'],
 ];
-const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent', sip_extension: '' };
+const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent' };
 
-// Create users, change their role, full name and phone extension, delete them.
+// Create users, change their role and full name, delete them.
 export default function UsersTab({ users, setUsers, currentUser, headers, loading, setError, setSuccess }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [creating, setCreating] = useState(false);
@@ -36,7 +36,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
     }
   };
 
-  // PATCH-style update of role and/or extension.
+  // PATCH-style update of role and/or full name.
   const updateUser = async (u, changes) => {
     setError('');
     try {
@@ -44,9 +44,6 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update user.');
       setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, ...data } : x)));
-      if (changes.sip_extension !== undefined) {
-        setSuccess(data.sip_extension ? `${u.username} now uses extension ${data.sip_extension}.` : `Removed ${u.username}'s extension.`);
-      }
       if (changes.full_name !== undefined) {
         setSuccess(`${u.username}'s full name is now "${data.full_name || ''}".`);
       }
@@ -101,10 +98,6 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
             <select value={form.role} onChange={setField('role')}>
               {ROLE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
-          </div>
-          <div className="form-group">
-            <label>Phone extension</label>
-            <input type="text" inputMode="numeric" value={form.sip_extension} onChange={setField('sip_extension')} placeholder="e.g. 1002 (optional)" />
           </div>
           <button type="submit" className="btn btn-primary" disabled={creating}>
             {creating ? <><Loader2 size={15} className="spin" /> Creating...</> : <><UserPlus size={15} /> Create User</>}
@@ -173,28 +166,6 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                       onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
                     />
                   </div>
-                  <div className="user-card-field">
-                    <label>Extension</label>
-                    <div className="card-ext-input">
-                      <Phone size={13} aria-hidden="true" />
-                      <input
-                        key={`${u.id}-${u.sip_extension || ''}`}
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="off"
-                        defaultValue={u.sip_extension || ''}
-                        placeholder="Not set"
-                        aria-label={`Phone extension for ${u.username}`}
-                        onInput={(e) => { e.target.value = e.target.value.replace(/[^0-9]/g, '').slice(0, 10); }}
-                        onBlur={(e) => {
-                          const v = e.target.value.trim();
-                          if (v !== (u.sip_extension || '')) updateUser(u, { sip_extension: v });
-                        }}
-                        onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-                      />
-                    </div>
-                  </div>
-
                   {!isMe && (
                     <div className="card-actions user-card-actions">
                       <button className="btn btn-sm btn-danger" onClick={() => deleteUser(u)}>

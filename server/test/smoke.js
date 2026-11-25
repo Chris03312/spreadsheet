@@ -60,7 +60,6 @@ async function main() {
 
   // ---- Logins required ----
   assert.strictEqual((await api(null, 'GET', '/api/spreadsheets/1/call-logs')).status, 401, 'call logs need login');
-  assert.strictEqual((await api(null, 'GET', '/api/recordings/x')).status, 401, 'recordings need login');
 
   // ---- Campaigns + agent assignment ----
   assert.strictEqual((await api(U, 'POST', '/api/campaigns', { name: `${tag}_X` })).status, 403, 'only admins create campaigns');
@@ -129,15 +128,19 @@ async function main() {
   assert.strictEqual((await api(U, 'GET', '/api/spreadsheets/dropdowns')).status, 403, 'only admins edit dropdowns');
   assert.strictEqual((await api(A, 'DELETE', `/api/campaigns/${camp.id}`)).status, 409, 'campaign in use cannot be deleted');
 
-  // ---- Users: full name, extension, deletion ----
-  assert.strictEqual((await api(A, 'PUT', `/api/auth/users/${agentA.user.id}`, { sip_extension: '7101', full_name: 'Ann A. Agent' })).status, 200);
-  assert.strictEqual((await api(A, 'PUT', `/api/auth/users/${agentB.user.id}`, { sip_extension: '7101' })).status, 409, 'extension is unique');
+  // ---- Users: full name, deletion ----
+  assert.strictEqual((await api(A, 'PUT', `/api/auth/users/${agentA.user.id}`, { full_name: 'Ann A. Agent' })).status, 200);
   assert.strictEqual((await api(A, 'PUT', `/api/auth/users/${agentB.user.id}`, { role: 'viewer' })).status, 400, 'old roles are gone');
   assert.strictEqual((await api(U, 'GET', '/api/auth/me')).data.full_name, 'Ann A. Agent');
-  assert.strictEqual((await api(B, 'POST', '/api/scheduled-calls/batch-dial', { spreadsheetId: sp.id, sheetId: sheet, rows: [{ phone_number: '123' }] })).status, 400, 'no extension = cannot dial');
   const cols = await api(U, 'GET', '/api/settings/call-columns');
   assert.ok(Array.isArray(cols.data.phone), 'agents can read the column mapping');
-  assert.strictEqual((await api(U, 'GET', '/api/admin/asterisk-config')).status, 403);
+
+  // ---- Formulas are stored next to their computed value ----
+  assert.strictEqual((await edit(U, base, [{ row_index: 2, col_index: 2, value: '6', formula: '=1+5' }])).status, 200);
+  const rawCells = await api(U, 'GET', `${base}/cells`);
+  const formulaCell = rawCells.data.cells.find((c) => c.row_index === 2 && c.col_index === 2);
+  assert.strictEqual(formulaCell.value, '6', 'computed value stored');
+  assert.strictEqual(formulaCell.formula, '=1+5', 'formula stored for the grid');
 
   await api(A, 'DELETE', `/api/auth/users/${outsider.user.id}`);
   assert.strictEqual((await api(C, 'GET', '/api/spreadsheets')).status, 401, 'deleted user token rejected');

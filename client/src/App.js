@@ -14,7 +14,6 @@ import './styles/admin.css';
 import './styles/responsive.css';
 import './styles/softphone.css';
 import './styles/calls.css';
-import './styles/asterisk.css';
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth();

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Phone, PhoneIncoming, PhoneOutgoing, Clock, Trash2,
-  Edit3, Check, X, MessageSquare, AlertCircle, ChevronDown, Play, Pause
+  Edit3, Check, X, MessageSquare, AlertCircle, ChevronDown
 } from 'lucide-react';
 import { formatDuration, formatTime } from '../lib/format';
 
@@ -231,17 +231,6 @@ export default function CallHistory({
                         </span>
                       </div>
                     </div>
-
-                    {/* Recording */}
-                    {log.recording_url && (
-                      <div className="call-history-recording">
-                        <audio
-                          controls
-                          preload="none"
-                          src={`/api/recordings/${encodeURIComponent(log.recording_url)}?token=${encodeURIComponent(token)}`}
-                        />
-                      </div>
-                    )}
 
                     {/* Notes */}
                     {isEditing ? (

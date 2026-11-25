@@ -1,14 +1,14 @@
 /**
  * Scheduled callbacks scheduler.
  *
- * Polls `scheduled_calls` for due rows and originates them via ARI, one call
- * per agent extension at a time: while an agent's line is ringing or busy,
- * their remaining due calls wait for a later tick (this is what makes batch
- * dial go through a list in order instead of ringing 20 calls at once).
+ * Polls `scheduled_calls` for due rows and originates them through the
+ * agent's CallGate phone, one call per agent at a time: while an agent is on a
+ * call, their remaining due calls wait for a later tick (this is what makes
+ * batch dial go through a list in order instead of ringing 20 calls at once).
  */
 
 const pool = require('./db/pool');
-const { originateCall, isExtensionBusy } = require('./ari');
+const { originateCall, isUserBusy } = require('./softphone');
 
 let timer = null;
 
@@ -22,12 +22,12 @@ async function tick() {
     );
     const dialedThisTick = new Set();
     for (const row of rows) {
-      const ext = row.sip_extension;
-      if (!ext) {
+      const userId = row.user_id;
+      if (!userId) {
         await pool.query("UPDATE scheduled_calls SET status = 'failed' WHERE id = $1", [row.id]);
         continue;
       }
-      if (dialedThisTick.has(ext) || isExtensionBusy(ext)) continue;
+      if (dialedThisTick.has(userId) || isUserBusy(userId)) continue;
 
       // Claim the row so a concurrent tick can't dial it twice.
       const claimed = await pool.query(
@@ -36,7 +36,7 @@ async function tick() {
         [row.id]
       );
       if (claimed.rows.length === 0) continue;
-      dialedThisTick.add(ext);
+      dialedThisTick.add(userId);
 
       const s = claimed.rows[0];
       try {
@@ -45,7 +45,6 @@ async function tick() {
           sheetId: s.sheet_id,
           rowIndex: s.row_index,
           userId: s.user_id,
-          sipExtension: ext,
         });
         // "completed" = the call was placed; its outcome lands in call_logs.
         await pool.query("UPDATE scheduled_calls SET status = 'completed' WHERE id = $1", [s.id]);

@@ -145,7 +145,7 @@ router.delete('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) =>
 router.get('/:id/sheets/:sheetId/cells', canView, sheetParam, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT row_index, col_index, value FROM cells WHERE spreadsheet_id = $1 AND sheet_id = $2',
+      'SELECT row_index, col_index, value, formula FROM cells WHERE spreadsheet_id = $1 AND sheet_id = $2',
       [req.params.id, req.params.sheetId]
     );
     res.json({ cells: result.rows });
@@ -164,7 +164,12 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
   const denied = agentEditError(req, cells);
   if (denied) return { status: 403, body: { error: denied } };
 
-  const list = cells.map((c) => ({ row: c.row_index, col: c.col_index, value: c.value ?? '' }));
+  const list = cells.map((c) => ({
+    row: c.row_index,
+    col: c.col_index,
+    value: c.value ?? '',
+    formula: c.formula ?? null,
+  }));
   await upsertCells(client, req.params.id, req.params.sheetId, list, req.user.id, { skipBlank: false });
   await touchSpreadsheet(req.params.id, client);
 

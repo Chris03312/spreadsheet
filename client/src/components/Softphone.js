@@ -1,88 +1,96 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Phone, PhoneOff, Mic, MicOff, Pause, Play, Clock, User, ChevronDown, MessageSquare,
-  X, Minimize2, Maximize2, History, ArrowDownLeft, ArrowUpRight, CalendarClock, BarChart3, Keyboard,
+  Phone, PhoneOff, Clock, User, ChevronDown, ChevronLeft, MessageSquare,
+  Minimize2, Maximize2, History, Settings, Mic,
 } from 'lucide-react';
 import useDraggablePanel from '../hooks/useDraggablePanel';
 import Dialpad from './softphone/Dialpad';
-import SmsComposer from './softphone/SmsComposer';
-import { HotkeySettings, loadHotkeys, comboFromEvent, cleanNumber } from './softphone/Hotkeys';
+import CallgateSettings from './softphone/CallgateSettings';
+import RecordingsSettings from './softphone/RecordingsSettings';
+import RecordingsPanel from './softphone/RecordingsPanel';
+import CallHistory from './CallHistory';
 import { formatDuration, clockTime } from '../lib/format';
-import Webphone from '../lib/webphone';
+import {
+  autoRecordEnabled, startMicRecording, saveRecording, getRecordingsFolder,
+} from '../lib/recordings';
 
-const STATUS_LABEL = { idle: 'Ready', answered: 'In Call', held: 'On Hold', error: 'Error' };
-const STATUS_COLOR = {
-  idle: 'var(--text-muted)', ringing: 'var(--warning)', answered: 'var(--success)', held: 'var(--accent)', error: 'var(--danger)',
-};
-
-// Outcome written into the admin's "outcome" columns.
-function outcomeLabel(cause, talkSeconds) {
-  if (cause === 'busy' || cause === 'congestion') return 'Busy';
-  if (talkSeconds > 0 && !['no-user-response', 'not-delivered', 'answer'].includes(cause)) return 'Completed';
-  return 'No Answer';
-}
+const STATUS_LABEL = { idle: 'Ready', incoming: 'Incoming', ringing: 'Dialing…', answered: 'In Call', error: 'Error' };
+const STATUS_COLOR = { idle: 'var(--text-muted)', incoming: 'var(--warning)', ringing: 'var(--warning)', answered: 'var(--success)', error: 'var(--danger)' };
+const NO_PHONE = { url: '', username: '', hasPassword: false };
 
 /**
- * Softphone panel. The agent talks through this browser (lib/webphone.js,
- * WebRTC to Asterisk). Placing a call asks the server to ring this browser
- * phone, which answers by itself, and then the customer; call progress
- * (ringing / answered / ended) comes back over the socket.
+ * Softphone panel. Calls go out through the agent's own CallGate Android phone
+ * (set under ⚙): the server tells that phone to dial, and the agent talks on it.
+ * Call progress (ringing / answered / ended) comes back over the socket.
+ *
+ * Recordings are kept on the agent's PC (see lib/recordings.js) — never on the
+ * app server.
  *
  * Props:
  *   socket, spreadsheetId, sheetId, token
- *   extension       – the agent's assigned extension (null = can't place calls)
  *   selectedRow     – selected grid row (0-based)
  *   phoneNumber     – number found in the selected row
  *   prefillNumber   – number to pre-fill when idle ("Call Back" from history)
+ *   dialRequest     – { number, row, at } from the lead queue; dials when it changes
  *   dockEl          – ref to the toolbar slot for the minimized chip
  *   headerByColRef  – ref: col index -> lowercase header (to find time/outcome columns)
  *   callColumns     – admin mapping: { dialingTime, talkStartTime, endTime, outcome } header fragments
  *   onSaveTimeToCell(row, col, value) – writes into the grid
- *   onOpenCallHistory / onOpenScheduled / onOpenAnalytics
+ *   onCallEnded({ row, direction, talkDuration }) – lets the queue auto-advance
+ *
+ * Call history for the selected row slides out of the panel (History button).
  */
 export default function Softphone({
-  socket, spreadsheetId, sheetId, token, extension,
-  selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dockEl, headerByColRef, callColumns = {},
-  onSaveTimeToCell, onOpenCallHistory, onOpenScheduled, onOpenAnalytics,
+  socket, spreadsheetId, sheetId, token,
+  selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, callColumns = {},
+  onSaveTimeToCell, onCallEnded,
 }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
-  const [status, setStatus] = useState('idle'); // idle | ringing | answered | held | error
-  const [direction, setDirection] = useState(null); // outbound | inbound
+  const [view, setView] = useState('dial'); // dial | settings | recordings
+  const [status, setStatus] = useState('idle'); // idle | ringing | answered | error
   const [phoneNumber, setPhoneNumber] = useState('');
   const [remoteParty, setRemoteParty] = useState('');
-  const [muted, setMuted] = useState(false);
-  const [held, setHeld] = useState(false);
-  const [ringDuration, setRingDuration] = useState(0);
   const [talkDuration, setTalkDuration] = useState(0);
   const [errorText, setErrorText] = useState('');
-  const [hotkeys, setHotkeys] = useState(loadHotkeys);
-  const [showHotkeys, setShowHotkeys] = useState(false);
-  const [flash, setFlash] = useState(''); // short "Pasted" / "Copied" note
+  const [flash, setFlash] = useState('');
   const [notes, setNotes] = useState('');
   const [showNotes, setShowNotes] = useState(false);
-  const [showSms, setShowSms] = useState(false);
   const [callState, setCallState] = useState('completed');
-  const [recentCalls, setRecentCalls] = useState([]);
-  const [inboundChannelId, setInboundChannelId] = useState(null);
-  const [phone, setPhone] = useState({ status: 'connecting', message: '' }); // browser phone registration
-  const [phoneStart, setPhoneStart] = useState(0); // bump to reconnect
-  const webphone = useRef(null);
-  const sipIncoming = useRef(false); // ringing call came straight to the browser (agent to agent)
+  // The agent's CallGate phone ({ url, username, hasPassword }); null while loading.
+  const [callgate, setCallgate] = useState(null);
+  const phoneReady = !!(callgate && callgate.url);
 
   // Facts about the current/last call, read by socket handlers. `row` is the
-  // grid row the call belongs to — captured at dial/answer so auto-filled
-  // times land on that row even if the agent clicks elsewhere mid-call.
+  // grid row the call belongs to — captured at dial so auto-filled times land
+  // on that row even if the agent clicks elsewhere mid-call.
   const call = useRef({});
-  const selectedRowRef = useRef(null);
-  selectedRowRef.current = selectedRow;
   const timerRef = useRef(null);
+  const recorderRef = useRef(null);
+  const onCallEndedRef = useRef(onCallEnded);
+  onCallEndedRef.current = onCallEnded;
+  const handledDialRef = useRef(null);
 
   const { panelRef, position, dragging, onDragStart } = useDraggablePanel('softphone-position', 300, 80);
 
-  useEffect(() => () => clearInterval(timerRef.current), []);
+  useEffect(() => () => {
+    clearInterval(timerRef.current);
+    if (recorderRef.current) recorderRef.current.cancel();
+  }, []);
   useEffect(() => { if (phoneNumberProp) setPhoneNumber(phoneNumberProp); }, [phoneNumberProp]);
   useEffect(() => { if (prefillNumber && status === 'idle') setPhoneNumber(prefillNumber); }, [prefillNumber, status]);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch('/api/auth/me/callgate', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : NO_PHONE))
+      .catch(() => NO_PHONE)
+      .then((cfg) => {
+        setCallgate(cfg);
+        if (!cfg.url) setView('settings'); // first time: ask for the phone
+      });
+  }, [token]);
 
   // Counts seconds into `setter` until the next state change.
   const startTimer = (setter) => {
@@ -95,7 +103,8 @@ export default function Softphone({
   // Writes `value` into every column of the call's row whose header matches
   // one of the admin's fragments for `field` (e.g. 'endTime').
   const fillColumn = (field, value) => {
-    const row = call.current.row ?? selectedRowRef.current;
+    if (call.current.direction === 'inbound' || call.current.row === null) return;
+    const row = call.current.row ?? selectedRow;
     const fragments = callColumns[field] || [];
     if (!onSaveTimeToCell || row === null || row === undefined || !headerByColRef.current) return;
     Object.entries(headerByColRef.current).forEach(([col, header]) => {
@@ -105,175 +114,133 @@ export default function Softphone({
   const fillRef = useRef(fillColumn);
   fillRef.current = fillColumn;
 
-  // Browser phone: registers while the panel is open.
-  useEffect(() => {
-    if (!extension || !token) return undefined;
-    const wp = new Webphone({
-      onStatus: (status, message) => setPhone({ status, message }),
-      onIncoming: (number) => {
-        sipIncoming.current = true;
-        call.current = { direction: 'inbound', number, startedAt: new Date().toISOString(), row: null };
-        setStatus('ringing');
-        setDirection('inbound');
-        setRemoteParty(number);
-        startTimer(setRingDuration);
-      },
-      onAnswered: () => {
-        setStatus('answered');
-        startTimer(setTalkDuration);
-      },
-      onEnded: () => {
-        sipIncoming.current = false;
-        clearInterval(timerRef.current);
-        setStatus('idle');
-        setMuted(false);
-        setHeld(false);
-      },
-    });
-    webphone.current = wp;
-    wp.start(token).catch(() => setPhone({ status: 'offline', message: 'Could not start the browser phone.' }));
-    return () => { webphone.current = null; wp.stop(); };
-  }, [extension, token, phoneStart]);
-
   useEffect(() => {
     if (!socket) return undefined;
-
     const onRinging = (data) => {
       setStatus('ringing');
-      setDirection(data.direction || 'outbound');
       if (data.phoneNumber) setRemoteParty(data.phoneNumber);
       call.current.startedAt = call.current.startedAt || data.startedAt;
-      startTimer(setRingDuration);
     };
-    const onInbound = (data) => {
-      setStatus('ringing');
-      setDirection('inbound');
-      setRemoteParty(data.callerNumber || 'Unknown');
-      setPhoneNumber(data.callerNumber || '');
-      setInboundChannelId(data.channelId);
-      call.current = { direction: 'inbound', number: data.callerNumber || '', startedAt: new Date().toISOString(), row: null };
-      startTimer(setRingDuration);
+    const onIncoming = (data) => {
+      setStatus('incoming');
+      call.current = { direction: 'inbound', number: data.phoneNumber || '', startedAt: data.startedAt };
+      if (data.phoneNumber) setRemoteParty(data.phoneNumber);
+      setFlash(`Incoming call from ${data.phoneNumber || 'unknown'} — answer on your phone.`);
+      setTimeout(() => setFlash(''), 8000);
+      if (typeof Notification !== 'undefined') {
+        const notify = () => {
+          try {
+            new Notification('Incoming call', { body: `${data.phoneNumber || 'Unknown number'} — answer on your phone.` });
+          } catch {
+            // Some browsers only allow notifications from a service worker.
+          }
+        };
+        if (Notification.permission === 'granted') notify();
+        else if (Notification.permission === 'default') Notification.requestPermission().then((p) => p === 'granted' && notify());
+      }
     };
     const onAnswered = (data) => {
       setStatus('answered');
-      setMuted(false);
-      setHeld(false);
-      setRingDuration(data.ringDuration || 0);
       call.current.answeredAt = data.answeredAt;
       startTimer(setTalkDuration);
-      fillRef.current('talkStartTime', clockTime());
+      fillRef.current('talkStartTime', clockTime(new Date(data.answeredAt || Date.now())));
+      if (autoRecordEnabled()) {
+        startMicRecording()
+          .then((recorder) => { recorderRef.current = recorder; })
+          .catch(() => setFlash('Recording failed: allow the microphone in your browser.'));
+      }
     };
     const onEnded = (data) => {
       clearInterval(timerRef.current);
       const talk = data.talkDuration || 0;
-      const cause = data.hangupCause || 'normal';
-      Object.assign(call.current, { endedAt: data.endedAt, ringDuration: data.ringDuration || 0, talkDuration: talk, recording: data.recording || null });
-      setRingDuration(data.ringDuration || 0);
+      const direction = data.direction || call.current.direction || 'outbound';
+      const row = call.current.row ?? selectedRow;
+      Object.assign(call.current, { endedAt: data.endedAt, talkDuration: talk, direction });
       setTalkDuration(talk);
-      setCallState(talk > 0 && cause !== 'no-user-response' && cause !== 'not-delivered' ? 'completed' : 'no_answer');
-
-      if (cause === 'agent-no-answer') {
-        // The browser phone didn't pick up, so the customer was never called.
-        setErrorText('Your browser phone did not answer — the customer was not called. Check that the phone shows Registered.');
-        setTimeout(() => setErrorText(''), 6000);
-      } else if (cause !== 'no-dial') { // no-dial: e.g. the 600 echo test
-        fillRef.current('endTime', clockTime(new Date(data.endedAt)));
-        fillRef.current('outcome', outcomeLabel(cause, talk));
+      setCallState(talk > 0 ? 'completed' : 'no_answer');
+      fillRef.current('endTime', clockTime(new Date(data.endedAt)));
+      fillRef.current('outcome', talk > 0 ? 'Completed' : 'No Answer');
+      setStatus('idle');
+      if (direction === 'outbound' && row !== null && row !== undefined && onCallEndedRef.current) {
+        onCallEndedRef.current({ row, direction, talkDuration: talk });
       }
 
-      setStatus('idle');
-      setMuted(false);
-      setHeld(false);
-      setInboundChannelId(null);
-      setRecentCalls((prev) => [{
-        direction: call.current.direction || 'outbound',
-        phoneNumber: call.current.number,
-        talkDuration: talk,
-        callState: talk > 0 ? 'completed' : 'no_answer',
-      }, ...prev].slice(0, 5));
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (recorder) {
+        recorder.stop().then(async (blob) => {
+          if (!blob || !blob.size) return;
+          const { folderError } = await saveRecording({
+            blob,
+            number: call.current.number || data.phoneNumber,
+            startedAt: call.current.answeredAt || call.current.startedAt,
+            duration: talk || Math.round((Date.now() - new Date(call.current.answeredAt || Date.now())) / 1000),
+          });
+          const folder = await getRecordingsFolder().catch(() => null);
+          setFlash(folderError
+            ? `Recording saved in the browser (folder: ${folderError})`
+            : folder ? `Recording saved to "${folder.name}"` : 'Recording saved on this PC');
+          setTimeout(() => setFlash(''), 4000);
+        }).catch(() => {});
+      }
     };
     const onError = (data) => {
+      if (recorderRef.current) {
+        recorderRef.current.cancel();
+        recorderRef.current = null;
+      }
       setStatus('error');
       setErrorText((data && data.message) || 'Call failed');
-      setTimeout(() => { setStatus('idle'); setErrorText(''); }, 4000);
+      setTimeout(() => { setStatus('idle'); setErrorText(''); }, 5000);
     };
-
-    const handlers = {
-      'call:ringing': onRinging, 'call:inbound': onInbound, 'call:answered': onAnswered,
-      'call:ended': onEnded, 'call:error': onError,
-    };
+    const handlers = { 'call:incoming': onIncoming, 'call:ringing': onRinging, 'call:answered': onAnswered, 'call:ended': onEnded, 'call:error': onError };
     Object.entries(handlers).forEach(([e, fn]) => socket.on(e, fn));
     return () => Object.entries(handlers).forEach(([e, fn]) => socket.off(e, fn));
   }, [socket]);
 
   const emit = (event, data) => socket && socket.emit(event, data);
 
-  // The agent's own hotkeys work anywhere on the page, ahead of the spreadsheet.
+  const dial = (rawNumber = phoneNumber, row = selectedRow) => {
+    const number = String(rawNumber || '').trim();
+    if (!number || !phoneReady || status !== 'idle') return;
+    call.current = { number, row, direction: 'outbound', startedAt: new Date().toISOString() };
+    setRemoteParty(number);
+    setPhoneNumber(number);
+    emit('call:dial', { phoneNumber: number, spreadsheetId, sheetId, rowIndex: row });
+    fillColumn('dialingTime', clockTime());
+  };
+  const handleDial = () => dial();
+  const handleHangup = () => emit('call:hangup', {});
+  const dialRef = useRef(dial);
+  dialRef.current = dial;
+
+  // The lead queue asks the softphone to dial a specific lead.
   useEffect(() => {
-    const actions = Object.entries(hotkeys);
-    if (!actions.length || showHotkeys) return undefined; // off while setting them
-    const note = (text) => { setFlash(text); setTimeout(() => setFlash(''), 2000); };
-    const onKey = async (e) => {
-      const combo = comboFromEvent(e);
-      const action = combo && (actions.find(([, key]) => key === combo) || [])[0];
-      if (!action) return;
+    if (!dialRequest || handledDialRef.current === dialRequest) return;
+    if (status !== 'idle' || !phoneReady) return;
+    handledDialRef.current = dialRequest;
+    dial(dialRequest.number, dialRequest.row);
+  }, [dialRequest, phoneReady, status]); // eslint-disable-line
+
+  // Enter dials while the softphone is open and ready — also from the spreadsheet
+  // (selecting a row fills the number). Typing in a cell, a form field or the notes keeps Enter.
+  const canDial = !minimized && view === 'dial' && status === 'idle' && !!phoneNumber.trim() && phoneReady;
+  useEffect(() => {
+    if (!canDial) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+      const el = document.activeElement;
+      const inPanel = panelRef.current && panelRef.current.contains(el);
+      const typing = el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
+        || (el.tagName === 'INPUT' && !inPanel));
+      if (typing) return; // an open cell editor keeps Enter
       e.preventDefault();
-      e.stopPropagation();
-      try {
-        if (action === 'paste') {
-          if (status !== 'idle') { note('Finish the current call first.'); return; }
-          const number = cleanNumber(await navigator.clipboard.readText());
-          if (!number) { note('Nothing to paste — copy a number first.'); return; }
-          setPhoneNumber(number);
-          setMinimized(false);
-          note(`Pasted ${number}`);
-        } else if (action === 'copy') {
-          const number = phoneNumber.trim() || remoteParty;
-          if (!number) { note('No number to copy.'); return; }
-          await navigator.clipboard.writeText(number);
-          note(`Copied ${number}`);
-        }
-      } catch (err) {
-        note('The browser blocked the clipboard — allow it (lock icon in the address bar).');
-      }
+      e.stopPropagation(); // the grid would otherwise open the cell editor
+      dialRef.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [hotkeys, showHotkeys, status, phoneNumber, remoteParty]);
-
-  const handleDial = () => {
-    const number = phoneNumber.trim();
-    if (!number || !extension) return;
-    call.current = { direction: 'outbound', number, row: selectedRow, startedAt: new Date().toISOString() };
-    setRemoteParty(number);
-    setDirection('outbound');
-    emit('call:dial', { phoneNumber: number, spreadsheetId, sheetId, rowIndex: selectedRow });
-    fillColumn('dialingTime', clockTime());
-  };
-
-  const wp = webphone.current;
-  const handleAnswer = () => {
-    if (sipIncoming.current) {
-      wp && wp.answer();
-      return;
-    }
-    call.current.row = selectedRowRef.current;
-    emit('call:answer', { channelId: inboundChannelId });
-  };
-  const handleHangup = () => {
-    if (wp && wp.inCall) wp.hangup();
-    else emit('call:hangup', { channelId: inboundChannelId || undefined });
-  };
-  const handleToggleMute = () => {
-    setMuted(!muted);
-    wp && wp.setMuted(!muted);
-  };
-  const handleToggleHold = () => {
-    setHeld(!held);
-    setStatus(held ? 'answered' : 'held');
-    wp && wp.setHeld(!held);
-  };
-  const phoneReady = phone.status === 'registered';
+  }, [canDial, panelRef]);
 
   const handleSaveLog = () => {
     const c = call.current;
@@ -281,25 +248,25 @@ export default function Softphone({
       emit('call:save-log', {
         spreadsheetId,
         sheetId,
-        rowIndex: c.row ?? selectedRow,
+        rowIndex: c.row ?? -1,
         direction: c.direction || 'outbound',
         phoneNumber: c.number || remoteParty || phoneNumber,
         callState,
-        ringDuration: c.ringDuration ?? ringDuration,
+        ringDuration: 0,
         talkDuration: c.talkDuration ?? talkDuration,
         notes,
         startedAt: c.startedAt,
         answeredAt: c.answeredAt || null,
         endedAt: c.endedAt || new Date().toISOString(),
-        recordingUrl: c.recording || null,
       });
     }
     setNotes('');
     setShowNotes(false);
   };
 
-  const inCall = status === 'ringing' || status === 'answered' || status === 'held';
-  const label = status === 'ringing' ? (direction === 'inbound' ? 'Incoming Call' : 'Ringing…') : STATUS_LABEL[status];
+  const inCall = status === 'incoming' || status === 'ringing' || status === 'answered';
+  const label = STATUS_LABEL[status];
+  const toggleView = (v) => setView(view === v ? 'dial' : v);
 
   // Minimized: a compact chip docked in the spreadsheet toolbar.
   if (minimized && dockEl && dockEl.current) {
@@ -307,10 +274,9 @@ export default function Softphone({
       <div className="softphone-minibar">
         <span className="softphone-minibar-phone"><Phone size={13} /></span>
         <span className="softphone-minibar-label">Softphone</span>
+        {inCall && remoteParty && <span className="softphone-minibar-number">{remoteParty}</span>}
+        {status === 'answered' && <span className="softphone-minibar-timer">{formatDuration(talkDuration)}</span>}
         <span className={`softphone-header-status ${status}`}>{label}</span>
-        {status === 'ringing' && direction === 'inbound' && (
-          <button className="softphone-minibar-btn answer" onClick={handleAnswer} title="Answer call"><Phone size={13} /></button>
-        )}
         {inCall && (
           <button className="softphone-minibar-btn hangup" onClick={handleHangup} title="End call"><PhoneOff size={13} /></button>
         )}
@@ -323,14 +289,14 @@ export default function Softphone({
   return (
     <div
       ref={panelRef}
-      className={`softphone-panel${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}`}
+      className={`softphone-panel${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}${historyOpen && !minimized ? ' with-drawer' : ''}`}
       style={{ left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}
     >
       {/* Header (drag handle) */}
       <div className="softphone-header" onMouseDown={onDragStart} style={{ cursor: dragging ? 'grabbing' : 'grab' }}>
         <div className="softphone-title">
           <span className="softphone-title-icon"><Phone size={14} /></span>
-          <span>Softphone{extension ? ` · ${extension}` : ''}</span>
+          <span>Softphone</span>
           <span className={`softphone-header-status ${status}`}>{label}</span>
         </div>
         <div className="softphone-header-actions">
@@ -338,74 +304,64 @@ export default function Softphone({
             <button className="softphone-end-call-header-btn" onClick={handleHangup} title="End Call"><PhoneOff size={13} /></button>
           )}
           {selectedRow !== null && selectedRow !== undefined && !minimized && (
-            <button className="softphone-icon-btn" onClick={onOpenCallHistory} title="View call history for selected row"><History size={13} /></button>
+            <button className={`softphone-icon-btn${historyOpen ? ' active' : ''}`} onClick={() => setHistoryOpen((v) => !v)} title="Call history for the selected row"><History size={13} /></button>
           )}
           {!minimized && (
             <>
-              <button className={`softphone-icon-btn${showHotkeys ? ' active' : ''}`} onClick={() => setShowHotkeys(!showHotkeys)} title="Hotkeys"><Keyboard size={13} /></button>
-              <button className="softphone-icon-btn" onClick={onOpenScheduled} title="Call backs & batch dial"><CalendarClock size={13} /></button>
-              <button className="softphone-icon-btn" onClick={onOpenAnalytics} title="Call analytics"><BarChart3 size={13} /></button>
+              <button className={`softphone-icon-btn${view === 'recordings' ? ' active' : ''}`} onClick={() => toggleView('recordings')} title="Recordings saved on this PC"><Mic size={13} /></button>
+              <button className={`softphone-icon-btn${view === 'settings' ? ' active' : ''}`} onClick={() => toggleView('settings')} title="Phone & recording settings"><Settings size={13} /></button>
             </>
           )}
           <button className="softphone-icon-btn" onClick={() => setMinimized(!minimized)} title={minimized ? 'Expand' : 'Minimize'}>
             {minimized ? <Maximize2 size={13} /> : <Minimize2 size={13} />}
           </button>
-          {!minimized && (
-            <button className="softphone-icon-btn" onClick={() => setMinimized(true)} title="Close"><X size={13} /></button>
-          )}
         </div>
       </div>
 
-      {!minimized && (
-        <>
-          {!extension && (
-            <div className="softphone-sms-msg error">No phone extension is assigned to your account. Ask an admin to set one.</div>
+      {!minimized && view !== 'dial' && (
+        <div className="softphone-view">
+          <button className="softphone-view-back" onClick={() => setView('dial')}><ChevronLeft size={14} /> Back to dialer</button>
+          {view === 'settings' && callgate && (
+            <>
+              <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
+              <div className="softphone-settings-sep" />
+              <RecordingsSettings />
+            </>
           )}
-          {extension && !phoneReady && (
+          {view === 'recordings' && <RecordingsPanel />}
+        </div>
+      )}
+
+      {!minimized && view === 'dial' && (
+        <>
+          {callgate && !phoneReady && (
             <div className="softphone-sms-msg error">
-              {phone.status === 'connecting' ? 'Connecting your browser phone…' : phone.message || 'Browser phone is not connected.'}
-              {phone.status === 'cert' && wp && wp.certUrl && (
-                <> <a href={wp.certUrl} target="_blank" rel="noreferrer">Open phone server</a></>
-              )}
-              {phone.status !== 'connecting' && phone.status !== 'no-extension' && phone.status !== 'insecure' && (
-                <> <button className="btn btn-sm btn-secondary" onClick={() => setPhoneStart((n) => n + 1)}>Retry</button></>
-              )}
+              No phone set up. <button className="btn btn-sm btn-secondary" onClick={() => setView('settings')}>Set up phone</button>
             </div>
           )}
           {errorText && <div className="softphone-sms-msg error">{errorText}</div>}
+          {flash && <div className="softphone-sms-msg">{flash}</div>}
 
           {inCall ? (
             <div className={`softphone-call-banner ${status}`}>
               <div className="softphone-call-banner-top">
-                <span className="softphone-direction-badge">
-                  {direction === 'inbound' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
-                  {direction === 'inbound' ? 'Inbound' : 'Outbound'}
-                </span>
-                <span className="softphone-call-timer">
-                  <Clock size={12} />
-                  {formatDuration(status === 'ringing' ? ringDuration : talkDuration)}
-                </span>
+                <span className="softphone-call-timer"><Clock size={12} />{formatDuration(talkDuration)}</span>
               </div>
               <div className="softphone-call-number">{remoteParty || 'Unknown'}</div>
               <div className="softphone-call-status-line">
                 <span className={`softphone-status-dot${status === 'ringing' ? ' pulsing' : ''}`} style={{ background: STATUS_COLOR[status] }} />
-                <span className="softphone-call-status-text">{label}</span>
-                {status === 'held' && <span className="softphone-hold-tag">On Hold</span>}
-                <button className="softphone-end-call-banner-btn" onClick={handleHangup} title="End Call">
-                  <PhoneOff size={14} /><span>End Call</span>
-                </button>
+                <span className="softphone-call-status-text">
+                  {status === 'incoming' ? 'Incoming — answer on your phone' : `${label} — talk on your phone`}
+                </span>
               </div>
             </div>
           ) : (
             <div className="softphone-ready-row">
               <span className="softphone-status-dot" style={{ background: STATUS_COLOR.idle }} />
-              <span className="softphone-ready-text">{phoneReady ? 'Ready to dial' : 'Phone offline'}</span>
+              <span className="softphone-ready-text">{phoneReady ? 'Ready to dial' : 'Phone not set up'}</span>
               {remoteParty && <span className="softphone-last-number"><User size={11} /> {remoteParty}</span>}
             </div>
           )}
-
-          {showHotkeys && <HotkeySettings hotkeys={hotkeys} onChange={setHotkeys} />}
-          {flash && <div className="softphone-sms-msg">{flash}</div>}
 
           <div className="softphone-dial-row">
             <input
@@ -413,7 +369,6 @@ export default function Softphone({
               className="softphone-input"
               value={phoneNumber}
               onChange={(e) => setPhoneNumber(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && status === 'idle' && handleDial()}
               placeholder="Enter number…"
               disabled={status !== 'idle'}
             />
@@ -424,25 +379,9 @@ export default function Softphone({
           )}
 
           <div className="softphone-controls">
-            {status === 'answered' && (
-              <button className={`softphone-round-btn${muted ? ' active' : ''}`} onClick={handleToggleMute} title={muted ? 'Unmute' : 'Mute'}>
-                {muted ? <MicOff size={16} /> : <Mic size={16} />}
-                <span>{muted ? 'Unmute' : 'Mute'}</span>
-              </button>
-            )}
             {status === 'idle' && (
-              <>
-                <button className="softphone-call-btn dial" onClick={handleDial} disabled={!phoneNumber.trim() || !extension || !phoneReady}>
-                  <Phone size={20} /><span>Call</span>
-                </button>
-                <button className="softphone-call-btn sms" onClick={() => setShowSms(!showSms)} title="Send SMS">
-                  <MessageSquare size={18} /><span>SMS</span>
-                </button>
-              </>
-            )}
-            {status === 'ringing' && direction === 'inbound' && (
-              <button className="softphone-call-btn answer" onClick={handleAnswer}>
-                <Phone size={20} /><span>Answer</span>
+              <button className="softphone-call-btn dial" onClick={handleDial} disabled={!phoneNumber.trim() || !phoneReady}>
+                <Phone size={20} /><span>Call</span>
               </button>
             )}
             {inCall && (
@@ -450,17 +389,9 @@ export default function Softphone({
                 <PhoneOff size={20} /><span>Hang Up</span>
               </button>
             )}
-            {(status === 'answered' || status === 'held') && (
-              <button className={`softphone-round-btn${held ? ' active' : ''}`} onClick={handleToggleHold} title={held ? 'Resume' : 'Hold'}>
-                {held ? <Play size={16} /> : <Pause size={16} />}
-                <span>{held ? 'Resume' : 'Hold'}</span>
-              </button>
-            )}
           </div>
 
-          {showSms && <SmsComposer to={remoteParty || phoneNumber} token={token} />}
-
-          {(status === 'answered' || status === 'held' || (status === 'idle' && call.current.startedAt)) && (
+          {(status === 'answered' || (status === 'idle' && call.current.startedAt)) && (
             <div className="softphone-notes-section">
               <button className="softphone-notes-toggle" onClick={() => setShowNotes(!showNotes)}>
                 <MessageSquare size={12} />
@@ -490,23 +421,25 @@ export default function Softphone({
               )}
             </div>
           )}
-
-          {recentCalls.length > 0 && (
-            <div className="softphone-history">
-              <div className="softphone-history-header"><Clock size={12} /><span>Recent Calls</span></div>
-              <div className="softphone-history-list">
-                {recentCalls.map((c, i) => (
-                  <div key={i} className="softphone-history-item">
-                    <span className="softphone-history-direction">{c.direction === 'outbound' ? '↑' : '↓'}</span>
-                    <span className="softphone-history-number">{c.phoneNumber}</span>
-                    <span className="softphone-history-duration">{formatDuration(c.talkDuration)}</span>
-                    <span className={`softphone-history-state state-${c.callState}`}>{c.callState}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </>
+      )}
+
+      {/* Call history drawer: slides out of the panel's right edge. */}
+      {historyOpen && !minimized && (
+        <aside className="softphone-drawer" aria-label="Call history">
+          <CallHistory
+            spreadsheetId={spreadsheetId}
+            sheetId={sheetId}
+            rowIndex={selectedRow}
+            token={token}
+            onClose={() => setHistoryOpen(false)}
+            onCallback={(number) => {
+              setHistoryOpen(false);
+              setView('dial');
+              setPhoneNumber(number);
+            }}
+          />
+        </aside>
       )}
     </div>
   );

@@ -93,7 +93,13 @@ export default function UploadModal({ isAdmin, headers, onDone, onClose }) {
       if (!res.ok) throw new Error(res.status === 413 ? 'File is too large to upload.' : data.error || 'Import failed.');
       const n = file.sheetNames.length;
       const where = data.campaign_name ? ` to ${data.campaign_name}` : ' as your own file';
-      onDone(data, `Uploaded "${data.name}"${where} with ${n} sheet${n > 1 ? 's' : ''}.`);
+      const report = data.import_report || {};
+      const notes = [];
+      if (report.duplicate_rows) notes.push(`${report.duplicate_rows} duplicate phone row${report.duplicate_rows === 1 ? '' : 's'}`);
+      if (report.invalid) notes.push(`${report.invalid} invalid phone number${report.invalid === 1 ? '' : 's'}`);
+      if (report.normalized) notes.push(`${report.normalized} number${report.normalized === 1 ? '' : 's'} normalized`);
+      if (report.split_sheets) notes.push(`${report.split_sheets} extra tab${report.split_sheets === 1 ? '' : 's'} added for large sheets`);
+      onDone(data, `Uploaded "${data.name}"${where} with ${n} sheet${n > 1 ? 's' : ''}.${notes.length ? ` ${notes.join('; ')}.` : ''}`);
     } catch (err) {
       setError(err.message || 'Import failed. Please try again.');
     } finally {

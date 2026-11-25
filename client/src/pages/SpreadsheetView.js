@@ -1,49 +1,37 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { HotTable } from '@handsontable/react';
-import { registerAllModules } from 'handsontable/registry';
-import Handsontable from 'handsontable';
 import { useAuth } from '../AuthContext';
-import { ArrowLeft, Check, Download, MessageSquare, History, Loader2, AlertTriangle } from 'lucide-react';
+import {
+  ArrowLeft, Check, Download, MessageSquare, History, Loader2, AlertTriangle, MessageCircle,
+  ListOrdered, CalendarClock, Search,
+} from 'lucide-react';
 import Softphone from '../components/Softphone';
-import CallHistory from '../components/CallHistory';
-import ScheduledCalls from '../components/ScheduledCalls';
-import Analytics from '../components/Analytics';
-import FindBar from '../components/sheet/FindBar';
-import FormatBar from '../components/sheet/FormatBar';
 import SheetTabs from '../components/sheet/SheetTabs';
+import SheetGrid from '../components/sheet/SheetGrid';
 import CommentsModal from '../components/sheet/CommentsModal';
 import ActivityModal from '../components/sheet/ActivityModal';
+import LeadQueue from '../components/sheet/LeadQueue';
+import FindBar from '../components/sheet/FindBar';
+import CallbacksPanel from '../components/sheet/CallbacksPanel';
 import { connectSocket } from '../lib/socket';
-import { colLabel, clockTime } from '../lib/format';
+import { cellRef, clockTime, shortDate } from '../lib/format';
 import { downloadSheetAsExcel } from '../lib/excelExport';
 
-registerAllModules();
-
-// Default grid size for new/empty sheets.
+// Default grid size for new/empty sheets. FortuneSheet is a canvas grid, so a
+// large sheet stays responsive; 10,000 rows is its practical editing limit.
 const MIN_ROWS = 100;
 const MIN_COLS = 26;
-// Hard caps so a runaway sheet can't freeze the browser.
-// ponytail: whole sheet loads at once; page rows from the server if sheets outgrow this.
-const MAX_ROWS = 100000;
+const MAX_ROWS = 10000;
 const MAX_COLS = 200;
-// Widest a column grows to fit its text on one line (drag the border to go wider).
-const MAX_FIT_WIDTH = 800;
 
-// Handsontable change sources that are not user edits and must not be saved.
-const NON_USER_SOURCES = ['loadData', 'updateData', 'remote'];
-// Structure changes worth syncing: the context menu and undo/redo of those.
-// ('auto' inserts from typing/pasting past the last row append at the end
-// and don't shift anything.)
-const isUserStructureChange = (source) => /^(ContextMenu|UndoRedo)/.test(String(source || ''));
-
+const HIGHLIGHT_FALLBACK = '#d1fae5';
 
 export default function SpreadsheetView() {
   const { id } = useParams();
   const spreadsheetId = parseInt(id, 10);
   const { user, token } = useAuth();
   const navigate = useNavigate();
-  const hotRef = useRef(null);
+  const gridRef = useRef(null);
   const toolbarDockRef = useRef(null); // where the minimized softphone docks
 
   const [socket, setSocket] = useState(null);
@@ -53,59 +41,40 @@ export default function SpreadsheetView() {
   const [activeSheetId, setActiveSheetId] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [onlineUsers, setOnlineUsers] = useState([]);
-  const [styles, setStyles] = useState({}); // 'r:c' -> { bold, italic, color, background, highlighted, highlightColor }
   const [comments, setComments] = useState([]);
   const [commentCell, setCommentCell] = useState(null); // { row, col }
-  const [modal, setModal] = useState(null); // 'comments' | 'activity' | 'history' | 'scheduled' | 'analytics'
+  const [modal, setModal] = useState(null); // 'comments' | 'activity'
   const [error, setError] = useState('');
   const [saveStatus, setSaveStatus] = useState('saved'); // 'saving' | 'saved' | 'error'
-  const [undoToast, setUndoToast] = useState('');
-  const [colWidths, setColWidths] = useState({});
-  const [rowHeights, setRowHeights] = useState({});
-  const [fontsReady, setFontsReady] = useState(false);
-  // Enough empty columns to fill the screen width (~50px each), kept in sync on resize.
-  const [fillCols, setFillCols] = useState(() => Math.ceil(window.innerWidth / 50));
-  useEffect(() => {
-    const onResize = () => setFillCols((n) => Math.max(n, Math.ceil(window.innerWidth / 50)));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  // Loaded grid kept in state so the React wrapper re-applies the same array on
-  // re-renders (a fresh `data` prop would make Handsontable reset the grid).
-  const [gridData, setGridData] = useState(null);
+  const [selection, setSelection] = useState({ row: 1, col: 0 });
   const [dropdownSource, setDropdownSource] = useState({}); // header (lowercase) -> options
-  // Admin-configured header fragments: which columns hold the phone number,
-  // get auto-filled times/outcome, and accept the Ctrl+Shift+; time stamp.
   const [callColumns, setCallColumns] = useState({});
-  // Softphone state
   const [selectedRowForCall, setSelectedRowForCall] = useState(null);
-  // "Call Back" from call history: a fresh object per click so re-clicking the
-  // same number still triggers the softphone's prefill.
   const [pendingDial, setPendingDial] = useState(null);
   const [callLogRows, setCallLogRows] = useState(new Set());
+  const [sheetModel, setSheetModel] = useState(null);
+  const [sheetLoading, setSheetLoading] = useState(true);
+  const [gridRows, setGridRows] = useState([]);
+  const [leads, setLeads] = useState([]);
+  const [gridVersion, setGridVersion] = useState(0);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [lastCallEnded, setLastCallEnded] = useState(null);
+  const [dialRequest, setDialRequest] = useState(null);
+  const [callbacks, setCallbacks] = useState([]);
+  const [callbacksOpen, setCallbacksOpen] = useState(false);
+  const [callbackSeed, setCallbackSeed] = useState(null);
+  const [toast, setToast] = useState('');
 
-  // Mutable values for socket handlers / renderers without re-subscribing.
+  const headerByColRef = useRef({}); // col -> lowercase header text of row 0
   const activeSheetIdRef = useRef(null);
   activeSheetIdRef.current = activeSheetId;
-  const stylesRef = useRef(styles);
-  stylesRef.current = styles;
-  const callLogRowsRef = useRef(callLogRows);
-  callLogRowsRef.current = callLogRows;
-  const cursorsRef = useRef({}); // userId -> { row (original), col, username }
-  // 'row:col' of every remote cursor, so the renderer does one Set lookup per cell.
-  const cursorCellsRef = useRef(new Set());
-  const syncCursorCells = () => {
-    cursorCellsRef.current = new Set(Object.values(cursorsRef.current).map((c) => `${c.row}:${c.col}`));
-  };
-  const headerByColRef = useRef({}); // col -> lowercase header text of row 0
-  const dropdownColsRef = useRef({}); // col -> option list
   const pendingSaves = useRef(0);
   const timers = useRef({});
 
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
   // Writes carry our socket id so the server doesn't echo our own change back.
   const writeHeaders = () => (socket && socket.id ? { ...headers, 'X-Socket-Id': socket.id } : headers);
-  const hot = () => hotRef.current && hotRef.current.hotInstance;
   const sheetUrl = `/api/spreadsheets/${spreadsheetId}/sheets/${activeSheetId}`;
 
   // Everyone who can open a sheet edits cells (agents: not the header row; the
@@ -121,8 +90,6 @@ export default function SpreadsheetView() {
   };
   const showError = (msg) => flash('error', setError, msg, 3500);
 
-  const defaultData = useMemo(() => Array.from({ length: MIN_ROWS }, () => Array(MIN_COLS).fill('')), []);
-
   const commentsByCell = useMemo(() => {
     const map = {};
     comments.forEach((c) => {
@@ -131,11 +98,6 @@ export default function SpreadsheetView() {
     });
     return map;
   }, [comments]);
-
-  useEffect(() => {
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => setFontsReady(true));
-    else setFontsReady(true);
-  }, []);
 
   // ---- Initial loads ----
 
@@ -167,15 +129,6 @@ export default function SpreadsheetView() {
 
   useEffect(() => { loadSheets(); }, [loadSheets]);
 
-  // Columns whose header matches an admin-configured dropdown become dropdowns.
-  const mergeDropdownColumns = (source) => {
-    const cols = {};
-    Object.entries(headerByColRef.current).forEach(([col, h]) => {
-      if (source[h]) cols[Number(col)] = source[h];
-    });
-    dropdownColsRef.current = cols;
-  };
-
   // This spreadsheet's options: its campaign's lists, plus universal ones for other columns.
   useEffect(() => {
     fetch(`/api/spreadsheets/${spreadsheetId}/dropdowns`, { headers })
@@ -186,8 +139,6 @@ export default function SpreadsheetView() {
           map[String(d.column_header || '').trim().toLowerCase()] = d.options || [];
         });
         setDropdownSource(map);
-        mergeDropdownColumns(map);
-        if (hot()) hot().render();
       })
       .catch(() => {});
   }, [headers, spreadsheetId]);
@@ -199,10 +150,12 @@ export default function SpreadsheetView() {
       .catch(() => {});
   }, [headers]);
 
-  // Everything the active sheet needs, fetched in parallel.
+  // Everything the active sheet needs, fetched in parallel, then handed to
+  // FortuneSheet as one sheet object.
   useEffect(() => {
-    if (!activeSheetId) return;
+    if (!activeSheetId) return undefined;
     let cancelled = false;
+    setSheetLoading(true);
     const base = `/api/spreadsheets/${spreadsheetId}/sheets/${activeSheetId}`;
     const get = (url) => fetch(url, { headers }).then((r) => r.json());
 
@@ -217,44 +170,70 @@ export default function SpreadsheetView() {
       const cells = cellData && cellData.cells;
       if (!Array.isArray(cells)) {
         showError('Failed to load this sheet.');
+        setSheetLoading(false);
         return;
       }
+
+      const styleMap = {};
+      (Array.isArray(stylesData) ? stylesData : []).forEach((s) => {
+        styleMap[`${s.row_index}:${s.col_index}`] = s;
+      });
 
       headerByColRef.current = {};
       let maxRow = -1;
       let maxCol = -1;
-      cells.forEach((c) => {
+      const celldata = cells.map((c) => {
         if (c.row_index === 0) headerByColRef.current[c.col_index] = String(c.value || '').trim().toLowerCase();
         if (c.row_index > maxRow) maxRow = c.row_index;
         if (c.col_index > maxCol) maxCol = c.col_index;
+        const value = c.value ?? '';
+        const cell = { v: value, m: value };
+        if (c.formula) cell.f = c.formula;
+        const style = styleMap[`${c.row_index}:${c.col_index}`];
+        if (style) {
+          if (style.bold) cell.bl = 1;
+          if (style.italic) cell.it = 1;
+          if (style.color) cell.fc = style.color;
+          if (style.highlighted) cell.bg = style.highlight_color || HIGHLIGHT_FALLBACK;
+          else if (style.background) cell.bg = style.background;
+        }
+        return { r: c.row_index, c: c.col_index, v: cell };
       });
-      mergeDropdownColumns(dropdownSource);
-
-      const styleMap = {};
-      (Array.isArray(stylesData) ? stylesData : []).forEach((s) => {
-        styleMap[`${s.row_index}:${s.col_index}`] = {
-          bold: !!s.bold,
-          italic: !!s.italic,
-          color: s.color || '',
-          background: s.background || '',
-          highlighted: !!s.highlighted,
-          highlightColor: s.highlight_color || '',
-        };
-      });
-      stylesRef.current = styleMap;
-      setStyles(styleMap);
-      setComments(Array.isArray(commentsData) ? commentsData : []);
-      setColWidths((layoutData && layoutData.colWidths) || {});
-      setRowHeights((layoutData && layoutData.rowHeights) || {});
 
       if (maxRow + 1 > MAX_ROWS) showError(`This sheet has ${maxRow + 1} rows; only the first ${MAX_ROWS} are shown.`);
       const rows = Math.min(Math.max(MIN_ROWS, maxRow + 1), MAX_ROWS);
       const cols = Math.min(Math.max(MIN_COLS, maxCol + 1), MAX_COLS);
-      const grid = Array.from({ length: rows }, () => Array(cols).fill(''));
-      cells.forEach((cell) => {
-        if (cell.row_index < rows && cell.col_index < cols) grid[cell.row_index][cell.col_index] = cell.value || '';
+
+      // Admin-configured dropdowns become strict lists on those columns.
+      const dataVerification = {};
+      const dropdownLimit = Math.min(rows, 5000);
+      Object.entries(headerByColRef.current).forEach(([col, header]) => {
+        const options = dropdownSource[header];
+        if (!options || options.length === 0) return;
+        for (let r = 0; r < dropdownLimit; r += 1) {
+          dataVerification[`${r}_${Number(col)}`] = { type: 'dropdown', value1: options.join(','), checked: false };
+        }
       });
-      setGridData(grid);
+
+      const config = {};
+      const colWidths = (layoutData && layoutData.colWidths) || {};
+      const rowHeights = (layoutData && layoutData.rowHeights) || {};
+      if (Object.keys(colWidths).length) config.columnlen = colWidths;
+      if (Object.keys(rowHeights).length) config.rowlen = rowHeights;
+
+      const activeSheet = sheets.find((s) => s.id === activeSheetId);
+      setSheetModel({
+        name: (activeSheet && activeSheet.name) || 'Sheet1',
+        id: String(activeSheetId),
+        celldata,
+        row: rows,
+        column: cols,
+        config,
+        dataVerification,
+        frozen: { type: 'rangeRow', range: { row_focus: 0, column_focus: 0 } },
+      });
+      setComments(Array.isArray(commentsData) ? commentsData : []);
+      setSheetLoading(false);
 
       // Phone badges on rows with call history (non-blocking).
       get(`/api/spreadsheets/${spreadsheetId}/call-log-rows?sheet_id=${activeSheetId}`)
@@ -263,123 +242,26 @@ export default function SpreadsheetView() {
     })();
 
     return () => { cancelled = true; };
-  }, [activeSheetId, spreadsheetId, headers, reloadKey]);
-
-  // Column widths that fit the content, computed ONCE per load from the header
-  // and a sample of rows. (Handsontable's autoColumnSize plugin measured cells
-  // in the DOM while scrolling and was the main cause of scroll lag.)
-  // Text never wraps: a column is as wide as its longest text (up to MAX_FIT_WIDTH),
-  // so rows stay one line tall.
-  const measureCtx = useMemo(() => document.createElement('canvas').getContext('2d'), []);
-  const textWidth = (v) => {
-    measureCtx.font = '13px Inter, system-ui, sans-serif';
-    return Math.min(MAX_FIT_WIDTH, Math.max(50, Math.ceil(measureCtx.measureText(String(v)).width) + 20));
-  };
-  const fitWidths = useMemo(() => {
-    if (!gridData || gridData.length === 0) return [];
-    const step = Math.max(1, Math.floor(gridData.length / 300)); // ≤ ~300 sampled rows
-    return gridData[0].map((_, c) => {
-      let widest = 50;
-      for (let r = 0; r < gridData.length; r += step) {
-        const v = gridData[r][c];
-        if (v !== '' && v !== null && v !== undefined) widest = Math.max(widest, textWidth(v));
-      }
-      return widest;
-    });
-  }, [gridData, fontsReady]); // re-measure once the Inter webfont has loaded
-
-  // Columns widened after load because someone typed/pasted longer text.
-  const grownWidthsRef = useRef({});
-  useEffect(() => { grownWidthsRef.current = {}; }, [gridData]);
-  const columnWidth = (i) => colWidths[i] || Math.max(fitWidths[i] || 50, grownWidthsRef.current[i] || 0);
-  const columnWidthRef = useRef(columnWidth);
-  columnWidthRef.current = columnWidth;
-
-  // Widens columns whose new content no longer fits ([[row, col, value], ...]).
-  const growColumnsFor = (changes) => {
-    let grew = false;
-    changes.forEach(([, col, value]) => {
-      if (value === null || value === undefined || value === '' || colWidths[col]) return; // user-sized columns stay put
-      const w = textWidth(value);
-      if (w > columnWidthRef.current(col)) {
-        grownWidthsRef.current[col] = w;
-        grew = true;
-      }
-    });
-    if (grew && hot()) hot().updateSettings({ colWidths: (i) => columnWidthRef.current(i) });
-  };
-  const growColumnsRef = useRef(growColumnsFor);
-  growColumnsRef.current = growColumnsFor;
-
-  // Apply sizes: a width the user resized wins over the fitted one.
-  useEffect(() => {
-    if (!hot()) return;
-    hot().updateSettings({
-      colWidths: (i) => columnWidthRef.current(i),
-      rowHeights: Object.keys(rowHeights).length > 0 ? (i) => rowHeights[i] || undefined : undefined,
-    });
-  }, [colWidths, rowHeights, fitWidths]);
+  }, [activeSheetId, spreadsheetId, headers, reloadKey, dropdownSource, sheets]);
 
   // ---- Live updates ----
 
   useEffect(() => {
     const s = connectSocket(token);
     setSocket(s);
-    let renderQueued = false;
-    const renderSoon = () => {
-      if (renderQueued) return;
-      renderQueued = true;
-      requestAnimationFrame(() => {
-        renderQueued = false;
-        if (hot()) hot().render();
-      });
-    };
 
     s.on('connect', () => {
       if (activeSheetIdRef.current) s.emit('join-spreadsheet', { spreadsheetId, sheetId: activeSheetIdRef.current });
     });
     s.on('access-granted', (data) => setAccess(data.access));
-    s.on('users-update', (users) => {
-      setOnlineUsers(users);
-      const online = new Set(users.map((u) => u.id));
-      Object.keys(cursorsRef.current).forEach((uid) => {
-        if (!online.has(Number(uid))) delete cursorsRef.current[uid];
-      });
-      syncCursorCells();
-      renderSoon();
-    });
+    s.on('users-update', setOnlineUsers);
     s.on('cells-batch-changed', (data) => {
-      if (!hot() || !Array.isArray(data.cells)) return;
-      const changes = data.cells.map((c) => [c.row, c.col, c.value]);
-      if (changes.length) {
-        hot().setDataAtCell(changes, 'remote');
-        growColumnsRef.current(changes);
-      }
+      if (!Array.isArray(data.cells)) return;
+      if (gridRef.current) gridRef.current.applyRemoteCells(data.cells);
+      setTimeout(() => setGridVersion((v) => v + 1), 350);
     });
     s.on('styles-changed', (data) => {
-      if (!Array.isArray(data.styles)) return;
-      setStyles((prev) => {
-        const next = { ...prev };
-        data.styles.forEach((st) => {
-          const key = `${st.row_index}:${st.col_index}`;
-          if (st.remove) {
-            delete next[key];
-            return;
-          }
-          // Merge so partial updates (e.g. only the highlight) keep other formatting.
-          const cur = next[key] || {};
-          next[key] = {
-            bold: st.bold !== undefined ? !!st.bold : !!cur.bold,
-            italic: st.italic !== undefined ? !!st.italic : !!cur.italic,
-            color: st.color !== undefined ? st.color : cur.color || '',
-            background: st.background !== undefined ? st.background : cur.background || '',
-            highlighted: st.highlighted !== undefined ? !!st.highlighted : !!cur.highlighted,
-            highlightColor: st.highlightColor !== undefined ? st.highlightColor : cur.highlightColor || '',
-          };
-        });
-        stylesRef.current = next;
-        return next;
-      });
+      if (gridRef.current) gridRef.current.applyRemoteStyles(data.styles);
     });
     s.on('comment-added', (data) => {
       if (data.sheetId === activeSheetIdRef.current) setComments((prev) => [...prev, data.comment]);
@@ -393,11 +275,6 @@ export default function SpreadsheetView() {
       if (data && data.updatedBy) showError(`${data.updatedBy} inserted or deleted rows/columns — sheet reloaded.`);
     });
     s.on('sheets-changed', loadSheets);
-    s.on('cursor-moved', (data) => {
-      cursorsRef.current[data.userId] = data;
-      syncCursorCells();
-      renderSoon();
-    });
     s.on('error', (data) => showError(data.message));
 
     return () => s.disconnect();
@@ -413,7 +290,7 @@ export default function SpreadsheetView() {
   // ---- Saving ----
 
   // Runs a write request, tracking the "Saving… / Saved" indicator.
-  const save = async (url, method, body, failMsg) => {
+  const save = useCallback(async (url, method, body, failMsg) => {
     pendingSaves.current += 1;
     setSaveStatus('saving');
     try {
@@ -428,169 +305,174 @@ export default function SpreadsheetView() {
       showError(err.message || failMsg);
       return false;
     }
-  };
+  }, [headers, socket]);
 
-  const onCellChange = (changes, source) => {
-    if (!changes || NON_USER_SOURCES.includes(source) || !activeSheetId) return;
-    const cells = changes
-      .filter(([, , oldValue, newValue]) => oldValue !== newValue)
-      .map(([row, col, , value]) => ({ row_index: row, col_index: col, value: value ?? '' }));
-    if (cells.length > 0) save(`${sheetUrl}/cells`, 'PUT', { cells }, 'Failed to save your edit.');
-    growColumnsFor(changes.map(([row, col, , value]) => [row, col, value]));
-  };
+  const onSaveCells = useCallback((cells) => {
+    save(`${sheetUrl}/cells`, 'PUT', { cells }, 'Failed to save your edit.')
+      .then(() => setGridVersion((v) => v + 1));
+  }, [save, sheetUrl]);
 
-  // Row/column insert & delete are applied on the server (shifting cells,
-  // formatting, comments and call history) and everyone reloads.
-  const onStructureChange = (axis, sign) => async (index, amount, ...rest) => {
-    const source = rest[rest.length - 1];
-    if (!canManage || !isUserStructureChange(source) || !activeSheetId) return;
-    const ok = await save(`${sheetUrl}/structure`, 'POST', { axis, index, count: sign * amount }, 'Failed to update rows/columns.');
-    setReloadKey((k) => k + 1); // reload either way: on failure this undoes the local change
+  const onSaveStyles = useCallback((styles) => {
+    save(`${sheetUrl}/styles`, 'PUT', { styles }, 'Failed to save formatting.');
+  }, [save, sheetUrl]);
+
+  // Insert/delete rows or columns made in the grid. The server shifts cells,
+  // formatting, comments and call history, then everyone reloads.
+  const onStructureChange = useCallback(async (axis, index, count) => {
+    if (!canManage) return;
+    const ok = await save(`${sheetUrl}/structure`, 'POST', { axis, index, count }, 'Failed to update rows/columns.');
+    setReloadKey((k) => k + 1);
     if (ok) setSaveStatus('saved');
-  };
+  }, [canManage, save, sheetUrl]);
 
   // Softphone writes times/outcomes into the grid; saved like any edit.
   const onSaveTimeToCell = useCallback((row, col, value) => {
-    if (hot() && canEdit && row !== null) hot().setDataAtCell(row, col, value, 'softphone');
+    if (canEdit && gridRef.current && row !== null && row !== undefined) {
+      gridRef.current.setCellValue(row, col, value);
+    }
   }, [canEdit]);
 
-  // Cells an agent may not change: the header row (it names the call columns).
-  const isLockedForAgent = (row) => isAgent && row === 0;
-
-  // Drops user edits the server would reject, so the grid never shows them.
-  const beforeChange = (changes, source) => {
-    if (NON_USER_SOURCES.includes(source)) return true;
-    if (!canEdit) return false;
-    changes.forEach((ch, i) => {
-      if (ch && isLockedForAgent(ch[0])) changes[i] = null;
-    });
-    return true;
-  };
-
-  // ---- Rendering ----
-
-  // Scrolling re-renders every visible cell many times a second, so this path
-  // must stay cheap: ONE renderer function reading refs, and `cells()` hands
-  // back shared, pre-built settings objects instead of allocating new ones.
-  const commentsByCellRef = useRef(commentsByCell);
-  commentsByCellRef.current = commentsByCell;
-  const lockedRef = useRef(isLockedForAgent);
-  lockedRef.current = isLockedForAgent;
-
-  const cellRenderer = useMemo(() => function renderCell(instance, td, r, c, prop, value, cellProperties) {
-    Handsontable.renderers.TextRenderer.call(this, instance, td, r, c, prop, value, cellProperties);
-    const key = `${r}:${c}`;
-    const style = stylesRef.current[key];
-    const s = td.style;
-    s.fontWeight = style && style.bold ? '700' : '';
-    s.fontStyle = style && style.italic ? 'italic' : '';
-    s.color = (style && style.color) || '';
-    // The highlight fills the cell and wins over the fill color.
-    s.backgroundColor = style && style.highlighted
-      ? (style.highlightColor || 'var(--cell-highlight)')
-      : ((style && style.background) || (r === 0 ? 'var(--accent-soft)' : ''));
-    s.outline = cursorCellsRef.current.has(key) ? '2px solid var(--accent)' : '';
-    const cls = td.classList;
-    cls.toggle('cell-has-comment', !!commentsByCellRef.current[key]);
-    cls.toggle('cell-dropdown', cellProperties.type === 'dropdown');
-    cls.toggle('cell-locked', !!cellProperties.readOnly && r !== 0);
-    cls.toggle('cell-has-call-log', c === 0 && r > 0 && callLogRowsRef.current.has(r));
+  const onSelection = useCallback((row, col) => {
+    // FortuneSheet can report the same selection on every redraw; keep the
+    // state identity stable so a selection event can't re-render in a loop.
+    setSelection((prev) => (prev.row === row && prev.col === col ? prev : { row, col }));
+    if (row > 0) setSelectedRowForCall((prev) => (prev === row ? prev : row));
   }, []);
 
-  // Shared per-cell settings. Dropdown settings are built once per column/option list.
-  const cellMeta = useRef({ locked: { readOnly: true }, editable: { readOnly: false }, dropdown: {} });
-  const cellsRenderer = useCallback((row, col) => {
-    const m = cellMeta.current;
-    if (lockedRef.current(row)) return m.locked;
-    const source = dropdownColsRef.current[col];
-    if (!source || source.length === 0) return m.editable;
-    let d = m.dropdown[col];
-    if (!d || d.source !== source) {
-      // Strict dropdown: agents can only pick from the admin's options.
-      d = { readOnly: false, type: 'dropdown', source, strict: true, allowInvalid: false, trimDropdown: false, renderer: cellRenderer };
-      m.dropdown[col] = d;
+  // ---- Lead queue, find & callbacks ----
+
+  // Build the queue from the current grid snapshot. Rebuilt after local saves,
+  // remote edits and sheet switches so results/phone numbers stay fresh.
+  useEffect(() => {
+    if (sheetLoading || !sheetModel || !gridRef.current) return;
+    const rows = gridRef.current.exportRows();
+    setGridRows(rows);
+    const byHeader = headerByColRef.current || {};
+    const colsFor = (field, fallback = []) => Object.entries(byHeader)
+      .filter(([, header]) => (callColumns[field] || fallback).some((f) => header.includes(f)))
+      .map(([col]) => Number(col));
+    const phoneCols = colsFor('phone', ['phone', 'mobile', 'cell', 'number']);
+    const outcomeCols = colsFor('outcome', ['call result', 'call status', 'outcome']);
+    const nameCols = Object.entries(byHeader)
+      .filter(([, header]) => ['name', 'lead', 'customer', 'contact'].some((f) => header.includes(f)))
+      .map(([col]) => Number(col));
+    // Columns that say who the row belongs to, so the queue can show only mine.
+    const assigneeCols = Object.entries(byHeader)
+      .filter(([, header]) => ['agent', 'assigned', 'assignee', 'owner', 'rep'].some((f) => header.includes(f)))
+      .map(([col]) => Number(col));
+    const myNames = [user && user.full_name, user && user.username]
+      .map((n) => String(n || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    const list = [];
+    for (let r = 1; r < rows.length; r += 1) {
+      const values = rows[r] || [];
+      if (!values.some((v) => String(v ?? '').trim())) continue;
+      const pick = (cols) => {
+        for (const c of cols) {
+          const v = String(values[c] ?? '').trim();
+          if (v) return v;
+        }
+        return '';
+      };
+      const owner = pick(assigneeCols).toLowerCase();
+      list.push({
+        row: r,
+        phone: pick(phoneCols),
+        name: pick(nameCols) || String(values[0] ?? '').trim(),
+        outcome: pick(outcomeCols),
+        // Row is assigned to the signed-in agent (full name or username).
+        mine: !!owner && myNames.some((n) => owner.includes(n)),
+      });
     }
-    return d;
-  }, [cellRenderer]);
+    setLeads(list);
+  }, [gridVersion, sheetLoading, sheetModel, callColumns, activeSheetId, user]);
 
-  useEffect(() => { if (hot()) hot().render(); }, [styles, callLogRows, commentsByCell, isAgent]);
+  const loadCallbacks = useCallback(() => {
+    if (!activeSheetId) return;
+    const q = new URLSearchParams({ spreadsheetId: String(spreadsheetId), sheetId: String(activeSheetId) });
+    fetch(`/api/scheduled-calls?${q}`, { headers })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => setCallbacks(Array.isArray(data) ? data : []))
+      .catch(() => {});
+  }, [activeSheetId, spreadsheetId, headers]);
 
-  // ---- Formatting ----
+  useEffect(() => {
+    loadCallbacks();
+    const id = setInterval(loadCallbacks, 60000);
+    return () => clearInterval(id);
+  }, [loadCallbacks]);
 
-  const getSelectedRange = () => {
-    const sel = hot() && hot().getSelected();
-    if (!sel || sel.length === 0) return [];
-    const [[r1, c1, r2, c2]] = sel;
-    const cells = [];
-    for (let r = Math.max(0, Math.min(r1, r2)); r <= Math.max(r1, r2); r++) {
-      if (isAgent && r === 0) continue; // agents can't format the header
-      for (let c = Math.max(0, Math.min(c1, c2)); c <= Math.max(c1, c2); c++) cells.push({ row_index: r, col_index: c });
+  const outcomeForRow = useCallback((row) => {
+    if (!gridRef.current || row === null || row === undefined) return '';
+    for (const [col, header] of Object.entries(headerByColRef.current || {})) {
+      if ((callColumns.outcome || []).some((f) => header.includes(f))) {
+        const val = gridRef.current.getCellValue(row, Number(col));
+        if (String(val ?? '').trim()) return String(val);
+      }
     }
-    return cells;
-  };
+    return '';
+  }, [callColumns]);
 
-  // Applies `update(currentStyle)` to the selection locally; returns the cells.
-  const restyleSelection = (update) => {
-    const selected = getSelectedRange();
-    if (selected.length === 0) {
-      showError('Select cells first.');
-      return [];
+  const selectLead = useCallback((row, phone) => {
+    setSelectedRowForCall(row);
+    if (gridRef.current) gridRef.current.selectCell(row, 0);
+    if (phone) setPendingDial({ number: phone, at: Date.now() });
+  }, []);
+
+  const dialLead = useCallback((lead) => {
+    if (!lead || !lead.phone) {
+      showError('This lead has no phone number. Check the configured phone column.');
+      return;
     }
-    const next = { ...stylesRef.current };
-    selected.forEach(({ row_index, col_index }) => {
-      const key = `${row_index}:${col_index}`;
-      const updated = update(next[key] || {});
-      if (updated) next[key] = updated;
-      else delete next[key];
-    });
-    stylesRef.current = next;
-    setStyles(next);
-    return selected.map((c) => ({ ...c, ...(next[`${c.row_index}:${c.col_index}`] || {}) }));
-  };
+    setSelectedRowForCall(lead.row);
+    if (gridRef.current) gridRef.current.selectCell(lead.row, 0);
+    setDialRequest({ number: lead.phone, row: lead.row, at: Date.now() });
+  }, []);
 
-  const applyStyle = (patch) => {
-    const cells = restyleSelection((cur) => ({ color: '', background: '', ...cur, ...patch }));
-    if (cells.length) save(`${sheetUrl}/styles`, 'PUT', { styles: cells }, 'Failed to save formatting.');
-  };
-  const clearFormatting = () => {
-    const cells = restyleSelection(() => null);
-    if (cells.length) save(`${sheetUrl}/styles`, 'DELETE', { cells }, 'Failed to clear formatting.');
-  };
-  const setHighlight = (color) => {
-    const highlighted = !!color;
-    const cells = restyleSelection((cur) => ({ ...cur, highlighted, highlightColor: color || '' }));
-    if (cells.length) save(`${sheetUrl}/highlight`, 'PUT', { cells, highlighted, color }, 'Failed to save highlight.');
-  };
-  const firstSelected = getSelectedRange()[0];
-  const selectedCellStyle = firstSelected ? stylesRef.current[`${firstSelected.row_index}:${firstSelected.col_index}`] : null;
-  // Bold/Italic flip based on the first selected cell.
-  const toggle = (prop) => applyStyle({ [prop]: !(selectedCellStyle && selectedCellStyle[prop]) });
+  // Ctrl+; / Ctrl+Shift+; stamp into the selected cell.
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindOpen(true);
+      }
+      if (e.key === 'Escape') setFindOpen(false);
 
-  // ---- Layout (debounced save) ----
+      // Ctrl+; stamps a short date; Ctrl+Shift+; stamps the current time, and
+      // only in the columns chosen under Admin → Call Settings. Shift turns
+      // the key into ':', so match the physical key as well.
+      const isSemicolon = e.code === 'Semicolon' || e.key === ';' || e.key === ':';
+      if (!isSemicolon || !(e.ctrlKey || e.metaKey) || !canEdit || !gridRef.current) return;
+      const active = document.activeElement;
+      const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+      if (typing) return; // let the cell editor handle its own keys
 
-  // Column widths are shared; only admins/owners save them (agents resize locally).
-  const saveLayout = (newColWidths, newRowHeights) => {
-    if (!canManage) return;
-    clearTimeout(timers.current.layout);
-    timers.current.layout = setTimeout(() => {
-      fetch(`${sheetUrl}/layout`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ colWidths: newColWidths, rowHeights: newRowHeights }),
-      }).catch(() => {}); // layout is non-critical
-    }, 1000);
-  };
+      const at = gridRef.current.getSelection() || selection;
+      if (!at || !Number.isInteger(at.row) || at.row < 1 || !Number.isInteger(at.col)) return;
+      e.preventDefault();
+
+      if (e.shiftKey) {
+        const header = (headerByColRef.current || {})[at.col] || '';
+        const isTimeColumn = ((callColumns || {}).timeShortcut || []).some((f) => header.includes(f));
+        if (!isTimeColumn) {
+          showError('Ctrl+Shift+; only fills the time columns set in Admin → Call Settings.');
+          return;
+        }
+        gridRef.current.setCellValue(at.row, at.col, clockTime());
+      } else {
+        gridRef.current.setCellValue(at.row, at.col, shortDate());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canEdit, selection, callColumns]);
 
   // ---- Comments ----
 
   const openCommentOnCell = (row, col) => {
     setCommentCell({ row, col });
     setModal('comments');
-    if (hot()) hot().selectCell(row, col);
-  };
-  const commentOnSelection = () => {
-    const sel = hot() && hot().getSelected();
-    if (sel) openCommentOnCell(sel[0][0], sel[0][1]);
   };
 
   const addComment = async (text) => {
@@ -620,79 +502,28 @@ export default function SpreadsheetView() {
 
   // Phone number from a row's first phone-like column.
   const phoneForRow = (row) => {
-    if (row === null || !hot()) return '';
+    if (row === null || row === undefined || !gridRef.current) return '';
     for (const [col, header] of Object.entries(headerByColRef.current)) {
       if ((callColumns.phone || []).some((h) => header.includes(h))) {
-        const val = hot().getDataAtCell(row, Number(col));
+        const val = gridRef.current.getCellValue(row, Number(col));
         if (val) return String(val);
       }
     }
     return '';
   };
 
-  // Paste like Excel: a copied value (or block) repeats to fill the whole
-  // highlighted range, instead of only landing in its first cell. Handsontable
-  // pastes `data` from the range's top-left, so we tile it in place.
-  const onBeforePaste = (data, coords) => {
-    const range = coords && coords[0];
-    if (!range || !data.length || !data[0].length) return;
-    const rows = Math.abs(range.endRow - range.startRow) + 1;
-    const cols = Math.abs(range.endCol - range.startCol) + 1;
-    const srcRows = data.length;
-    const srcCols = data[0].length;
-    if (rows <= srcRows && cols <= srcCols) return; // copied block already covers it
-    const src = data.map((r) => r.slice());
-    data.length = 0;
-    for (let r = 0; r < Math.max(rows, srcRows); r++) {
-      data.push(Array.from({ length: Math.max(cols, srcCols) }, (_, c) => src[r % srcRows][c % srcCols]));
-    }
+  const download = () => {
+    if (!gridRef.current) return;
+    const activeSheet = sheets.find((s) => s.id === activeSheetId);
+    downloadSheetAsExcel(gridRef.current.exportRows(), activeSheet && activeSheet.name, spreadsheet.name);
   };
-
-  // Ctrl+Shift+; stamps the current time into a dialing/talk/end time column.
-  const onBeforeKeyDown = (event) => {
-    if (!((event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === ';' || event.key === ':'))) return;
-    event.preventDefault();
-    const sel = hot() && canEdit && hot().getSelected();
-    if (!sel || sel.length === 0) return;
-    const [[row, col]] = sel;
-    const header = headerByColRef.current[col] || '';
-    if (row >= 1 && (callColumns.timeShortcut || []).some((tc) => header.includes(tc))) {
-      hot().setDataAtCell(row, col, clockTime(), 'shortcut');
-    }
-  };
-
-  const onMouseDown = (event, coords) => {
-    if (!coords || coords.row < 0 || coords.col < 0) return;
-    // Phone badge in column A opens that row's call history.
-    if (coords.col === 0 && coords.row > 0 && callLogRowsRef.current.has(coords.row)) {
-      setSelectedRowForCall(coords.row);
-      setModal('history');
-      return;
-    }
-    // A single click on a dropdown cell opens the pick list right away.
-    const source = dropdownColsRef.current[coords.col];
-    if (!canEdit || isLockedForAgent(coords.row) || !source || source.length === 0 || !hot()._getEditorManager) return;
-    hot().selectCell(coords.row, coords.col);
-    hot()._getEditorManager().openEditor('', event);
-  };
-
-  const lastCursorEmit = useRef(0);
-  const onAfterSelectionEnd = (row, col) => {
-    // Throttled: with 100 people in a sheet every cursor event fans out to all of them.
-    const now = Date.now();
-    if (socket && now - lastCursorEmit.current > 250) {
-      lastCursorEmit.current = now;
-      socket.emit('cursor-move', { row, col });
-    }
-    if (row > 0) setSelectedRowForCall(row);
-  };
-
-  const showToast = (msg) => flash('undo', setUndoToast, msg, 1500);
 
   if (!spreadsheet) return <div className="loading">Loading spreadsheet...</div>;
 
   const activeSheet = sheets.find((s) => s.id === activeSheetId);
   const closeModal = () => setModal(null);
+  const dueCallbacks = callbacks.filter((c) => c.status === 'scheduled' && new Date(c.call_at).getTime() <= Date.now()).length;
+  const uncalledLeads = leads.filter((l) => !String(l.outcome || '').trim()).length;
 
   return (
     <div className="spreadsheet-view">
@@ -711,12 +542,14 @@ export default function SpreadsheetView() {
           {spreadsheet.campaign_name && <span className="campaign-badge" style={{ marginBottom: 0 }}>{spreadsheet.campaign_name}</span>}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <button
-            className="btn btn-sm btn-secondary"
-            onClick={() => hot() && downloadSheetAsExcel(hot().getData(), activeSheet && activeSheet.name, spreadsheet.name)}
-            title="Download this sheet as Excel (.xlsx)"
-          >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button className={`btn btn-sm ${queueOpen ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setQueueOpen((v) => !v)} title="Calling queue with the next uncalled lead">
+            <ListOrdered size={14} /> Queue {uncalledLeads > 0 && <span className="toolbar-badge">{uncalledLeads}</span>}
+          </button>
+          <button className="btn btn-sm btn-secondary" onClick={() => setCallbacksOpen(true)} title="Scheduled callbacks">
+            <CalendarClock size={14} /> Callbacks {dueCallbacks > 0 && <span className="toolbar-badge due">{dueCallbacks}</span>}
+          </button>
+          <button className="btn btn-sm btn-secondary" onClick={download} title="Download this sheet as Excel (.xlsx)">
             <Download size={14} /> Download
           </button>
           <span ref={toolbarDockRef} className="softphone-dock" />
@@ -734,22 +567,22 @@ export default function SpreadsheetView() {
       </div>
 
       <div className="spreadsheet-formatbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          {canEdit ? (
-            <FormatBar
-              style={selectedCellStyle}
-              onBold={() => toggle('bold')}
-              onItalic={() => toggle('italic')}
-              onTextColor={(color) => applyStyle({ color })}
-              onFill={(background) => applyStyle({ background })}
-              onClear={clearFormatting}
-              onHighlight={setHighlight}
-              onRemoveHighlight={() => setHighlight(null)}
-            />
-          ) : (
-            <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>Read-only</span>
-          )}
-          <FindBar hotRef={hotRef} canEdit={canEdit} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="grid-selection-badge">{cellRef(selection.row || 0, selection.col || 0)}</span>
+          <button
+            className="btn btn-sm btn-secondary"
+            onClick={() => openCommentOnCell(selection.row || 0, selection.col || 0)}
+            title="Comment on the selected cell"
+            disabled={!canEdit}
+          >
+            <MessageCircle size={14} /> Comment
+          </button>
+          <button className={`btn btn-sm ${findOpen ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFindOpen((v) => !v)} title="Find in sheet (Ctrl+F)">
+            <Search size={14} /> Find
+          </button>
+          <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+            {canEdit ? 'Ctrl+F to find, or use the grid toolbar to format.' : 'Read-only'}
+          </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button className="btn btn-sm btn-secondary" onClick={() => { setCommentCell(null); setModal('comments'); }} title="Comments">
@@ -762,7 +595,7 @@ export default function SpreadsheetView() {
       </div>
 
       {error && <div className="access-banner readonly">{error}</div>}
-      {undoToast && <div className="undo-toast">{undoToast}</div>}
+      {toast && <div className="spreadsheet-toast">{toast}</div>}
       <Softphone
         socket={socket}
         spreadsheetId={spreadsheetId}
@@ -770,95 +603,78 @@ export default function SpreadsheetView() {
         selectedRow={selectedRowForCall}
         phoneNumber={phoneForRow(selectedRowForCall)}
         prefillNumber={pendingDial && pendingDial.number}
+        dialRequest={dialRequest}
         dockEl={toolbarDockRef}
         headerByColRef={headerByColRef}
         callColumns={callColumns}
         onSaveTimeToCell={onSaveTimeToCell}
-        onOpenCallHistory={() => setModal('history')}
-        onOpenScheduled={() => setModal('scheduled')}
-        onOpenAnalytics={() => setModal('analytics')}
+        onCallEnded={(info) => setLastCallEnded({ ...info, at: Date.now() })}
         token={token}
-        extension={user.sip_extension}
       />
 
-      {modal === 'history' && selectedRowForCall !== null && (
-        <div className="call-history-overlay">
-          <CallHistory
-            spreadsheetId={spreadsheetId}
-            sheetId={activeSheetId}
-            rowIndex={selectedRowForCall}
-            token={token}
-            onClose={closeModal}
-            onCallback={(number) => {
-              closeModal();
-              setPendingDial({ number, at: Date.now() });
-            }}
-          />
-        </div>
+      {queueOpen && (
+        <LeadQueue
+          open={queueOpen}
+          onClose={() => setQueueOpen(false)}
+          leads={leads}
+          selectedRow={selectedRowForCall}
+          onSelect={selectLead}
+          onDial={dialLead}
+          getOutcome={outcomeForRow}
+          lastCallEnded={lastCallEnded}
+          onToast={(msg) => flash('toast', setToast, msg, 5000)}
+          callbacks={callbacks}
+          onScheduleCallback={(lead) => {
+            setCallbackSeed({ phone: lead ? lead.phone : phoneForRow(selectedRowForCall), row: lead ? lead.row : selectedRowForCall });
+            setCallbacksOpen(true);
+          }}
+        />
       )}
-      {modal === 'scheduled' && (
-        <ScheduledCalls spreadsheetId={spreadsheetId} sheetId={activeSheetId} token={token} onClose={closeModal} />
+
+      {findOpen && (
+        <FindBar
+          rows={gridRows}
+          onJump={(row, col) => { if (gridRef.current) gridRef.current.selectCell(row, col); }}
+          onClose={() => setFindOpen(false)}
+        />
       )}
-      {modal === 'analytics' && (
-        <Analytics spreadsheetId={spreadsheetId} sheetId={activeSheetId} token={token} onClose={closeModal} />
+
+      {callbacksOpen && (
+        <CallbacksPanel
+          spreadsheetId={spreadsheetId}
+          sheetId={activeSheetId}
+          headers={headers}
+          seed={callbackSeed}
+          onClose={() => { setCallbacksOpen(false); setCallbackSeed(null); }}
+          onDial={(item) => {
+            setCallbacksOpen(false);
+            setCallbackSeed(null);
+            if (item.row !== null && item.row !== undefined) setSelectedRowForCall(item.row);
+            setDialRequest({ number: item.number, row: item.row, at: Date.now() });
+          }}
+          onChanged={loadCallbacks}
+        />
       )}
 
       <div className="spreadsheet-container">
-        <HotTable
-          ref={hotRef}
-          data={gridData || defaultData}
-          colHeaders={colLabel}
-          minCols={Math.min(fillCols, MAX_COLS)}
-          // Real sheet row numbers, also in an agent's filtered view.
-          rowHeaders
-          width="100%"
-          height="100%"
-          fixedRowsTop={1}
-          manualColumnResize={true}
-          manualRowResize={canManage}
-          // Measure a sample of rows per column, not all of them (big uploads).
-          autoColumnSize={false}
-          // One line per cell: long text widens the column instead of making rows taller.
-          wordWrap={false}
-          stretchH="none"
-          licenseKey="non-commercial-and-evaluation"
-          afterChange={onCellChange}
-          beforeChange={beforeChange}
-          afterCreateRow={onStructureChange('row', 1)}
-          afterRemoveRow={onStructureChange('row', -1)}
-          afterCreateCol={onStructureChange('col', 1)}
-          afterRemoveCol={onStructureChange('col', -1)}
-          afterSelectionEnd={onAfterSelectionEnd}
-          afterColumnResize={(index, size) => {
-            const updated = { ...colWidths, [index]: size };
-            setColWidths(updated);
-            saveLayout(updated, rowHeights);
-          }}
-          afterRowResize={(index, size) => {
-            const updated = { ...rowHeights, [index]: size };
-            setRowHeights(updated);
-            saveLayout(colWidths, updated);
-          }}
-          afterUndo={() => showToast('Undo')}
-          afterRedo={() => showToast('Redo')}
-          afterOnCellMouseDown={onMouseDown}
-          // Keep the selection when clicking the toolbar so formatting applies
-          // to the cells already selected.
-          outsideClickDeselects={false}
-          renderer={cellRenderer}
-          cells={cellsRenderer}
-          undo={true}
-          comments={false}
-          contextMenu={
-            canManage
-              ? ['row_above', 'row_below', 'col_left', 'col_right', 'remove_row', 'remove_col', 'separator', 'copy', 'cut', 'paste', 'separator',
-                  { key: 'add-comment', name: 'Add comment…', callback: commentOnSelection }]
-              : ['copy', 'cut', 'paste', 'separator', { key: 'add-comment', name: 'Add comment…', callback: commentOnSelection }]
-          }
-          copyPaste={canEdit}
-          beforePaste={onBeforePaste}
-          beforeKeyDown={onBeforeKeyDown}
-        />
+        {sheetLoading || !sheetModel ? (
+          <div className="grid-loading"><Loader2 size={18} className="spin" /> Loading sheet…</div>
+        ) : (
+          <SheetGrid
+            key={`${activeSheetId}-${reloadKey}`}
+            ref={gridRef}
+            sheet={sheetModel}
+            sheetId={activeSheetId}
+            canEdit={canEdit}
+            isAgent={isAgent}
+            callLogRows={callLogRows}
+            commentsByCell={commentsByCell}
+            onSaveCells={onSaveCells}
+            onSaveStyles={onSaveStyles}
+            onSelect={onSelection}
+            onStructureChange={onStructureChange}
+          />
+        )}
       </div>
 
       <SheetTabs
@@ -882,7 +698,7 @@ export default function SpreadsheetView() {
           onAdd={addComment}
           onDelete={deleteComment}
           onJump={(c) => {
-            if (hot()) hot().selectCell(c.row_index, c.col_index);
+            if (gridRef.current) gridRef.current.selectCell(c.row_index, c.col_index);
             closeModal();
           }}
           onClose={() => { closeModal(); setCommentCell(null); }}

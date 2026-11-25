@@ -1,90 +1,61 @@
-import React, { useState } from 'react';
-import { Search, ChevronUp, ChevronDown } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Search, ChevronUp, ChevronDown, X } from 'lucide-react';
+import { cellRef } from '../../lib/format';
 
-// Find (and, for editors, replace-all) over the grid's current data.
-export default function FindBar({ hotRef, canEdit }) {
+// In-app find for the canvas grid. The browser's Ctrl+F cannot see FortuneSheet
+// cells, so this searches the snapshot and jumps the grid to each match.
+export default function FindBar({ rows, onJump, onClose }) {
   const [query, setQuery] = useState('');
-  const [replacement, setReplacement] = useState('');
-  const [matches, setMatches] = useState([]);
-  const [index, setIndex] = useState(-1);
+  const [index, setIndex] = useState(0);
+  const inputRef = useRef(null);
 
-  const hot = () => hotRef.current && hotRef.current.hotInstance;
+  useEffect(() => { if (inputRef.current) inputRef.current.focus(); }, []);
 
-  const goTo = (list, i) => {
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const out = [];
+    rows.forEach((row, r) => {
+      (row || []).forEach((value, c) => {
+        if (String(value ?? '').toLowerCase().includes(q)) out.push({ row: r, col: c });
+      });
+    });
+    return out;
+  }, [rows, query]);
+
+  useEffect(() => { setIndex(0); }, [query]);
+  useEffect(() => { if (matches.length) onJump(matches[0].row, matches[0].col); }, [matches]); // eslint-disable-line
+
+  const jump = (next) => {
+    if (!matches.length) return;
+    const i = (next + matches.length) % matches.length;
     setIndex(i);
-    hot().selectCell(list[i][0], list[i][1]);
-    hot().scrollViewportTo(list[i][0], list[i][1]);
-  };
-
-  const runFind = () => {
-    if (!hot() || !query.trim()) {
-      setMatches([]);
-      setIndex(-1);
-      return;
-    }
-    const q = query.toLowerCase();
-    const found = [];
-    hot().getData().forEach((rowArr, r) =>
-      rowArr.forEach((val, c) => {
-        if (val !== null && val !== undefined && String(val).toLowerCase().includes(q)) found.push([r, c]);
-      })
-    );
-    setMatches(found);
-    if (found.length > 0) goTo(found, 0);
-    else setIndex(-1);
-  };
-
-  const step = (dir) => {
-    if (!hot() || matches.length === 0) return;
-    goTo(matches, (index + dir + matches.length) % matches.length);
-  };
-
-  const replaceAll = () => {
-    if (!hot() || !query) return;
-    const changes = [];
-    hot().getData().forEach((rowArr, r) =>
-      rowArr.forEach((val, c) => {
-        if (val !== null && val !== undefined && String(val).includes(query)) {
-          changes.push([r, c, String(val).split(query).join(replacement)]);
-        }
-      })
-    );
-    if (changes.length > 0) {
-      hot().setDataAtCell(changes, 'replace');
-      setMatches([]);
-      setIndex(-1);
-    }
+    onJump(matches[i].row, matches[i].col);
   };
 
   return (
     <div className="find-bar">
+      <Search size={13} />
       <input
-        type="text"
-        placeholder="Find…"
+        ref={inputRef}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && runFind()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); jump(e.shiftKey ? index - 1 : index + 1); }
+          if (e.key === 'Escape') onClose();
+        }}
+        placeholder="Find in sheet…"
+        aria-label="Find in sheet"
       />
-      {matches.length > 0 && <span className="find-count">{index + 1}/{matches.length}</span>}
-      <button className="fmt-btn" onClick={runFind} title="Find (Enter)"><Search size={15} /></button>
+      <span className="find-count">
+        {query.trim() ? (matches.length ? `${index + 1} of ${matches.length}` : 'No matches') : ''}
+      </span>
       {matches.length > 0 && (
-        <>
-          <button className="fmt-btn" onClick={() => step(-1)} title="Previous"><ChevronUp size={15} /></button>
-          <button className="fmt-btn" onClick={() => step(1)} title="Next"><ChevronDown size={15} /></button>
-        </>
+        <span className="find-location">{cellRef(matches[index].row, matches[index].col)}</span>
       )}
-      {canEdit && (
-        <>
-          <span className="fmt-sep" />
-          <input
-            type="text"
-            placeholder="Replace with…"
-            value={replacement}
-            onChange={(e) => setReplacement(e.target.value)}
-          />
-          <button className="fmt-btn" onClick={replaceAll} title="Replace all">Replace</button>
-        </>
-      )}
+      <button className="softphone-icon-btn" onClick={() => jump(index - 1)} disabled={!matches.length} title="Previous match"><ChevronUp size={13} /></button>
+      <button className="softphone-icon-btn" onClick={() => jump(index + 1)} disabled={!matches.length} title="Next match"><ChevronDown size={13} /></button>
+      <button className="softphone-icon-btn" onClick={onClose} title="Close find"><X size={13} /></button>
     </div>
   );
 }

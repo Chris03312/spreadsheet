@@ -14,11 +14,9 @@ if (!process.env.JWT_SECRET) {
 }
 
 const { authenticate, requireRole } = require('./middleware/auth');
-const { initARI, streamRecording, isAriConnected } = require('./ari');
 const { startScheduler } = require('./scheduler');
+const { startMonitor } = require('./monitor');
 const { createSocketServer } = require('./socket');
-const pool = require('./db/pool');
-const { getAccess } = require('./lib/access');
 
 const app = express();
 // HTTPS when a certificate is set in .env (production: browsers only allow the
@@ -42,6 +40,7 @@ const io = createSocketServer(server, allowedOrigins);
 app.set('io', io);
 
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/callgate', require('./routes/callgate-webhook'));
 
 // Spreadsheet API. Order matters: /dropdowns is mounted before the routers
 // that match /:id.
@@ -57,59 +56,40 @@ app.use(
 
 app.use('/api/scheduled-calls', require('./routes/scheduled-calls'));
 app.use('/api/settings', authenticate, require('./routes/settings'));
+app.use('/api/dnc', authenticate, requireRole('admin'), require('./routes/dnc'));
 app.use('/api/campaigns', authenticate, require('./routes/campaigns'));
 app.use('/api/reports', authenticate, requireRole('admin'), require('./routes/reports'));
-app.use('/api/admin/asterisk-config', require('./routes/asterisk-config').router);
-const { statusRouter, smsRouter } = require('./routes/goip-status');
-app.use('/api/goip/status', statusRouter);
-app.use('/api/goip/sms', smsRouter);
 
-// Stream a stored call recording from Asterisk. Only people who can open the
-// spreadsheet the call was logged on may listen to it.
-app.get('/api/recordings/:name(*)', authenticate, async (req, res) => {
-  const name = String(req.params.name || '');
-  if (!/^[A-Za-z0-9_\-/.]+$/.test(name) || name.includes('..')) {
-    return res.status(400).json({ error: 'Invalid recording name' });
-  }
-  try {
-    const { rows } = await pool.query(
-      'SELECT spreadsheet_id FROM call_logs WHERE recording_url = $1 LIMIT 1',
-      [name]
-    );
-    if (rows.length === 0 || !(await getAccess(req.user, rows[0].spreadsheet_id))) {
-      return res.status(404).json({ error: 'Recording not found' });
-    }
-    streamRecording(name, res);
-  } catch (err) {
-    console.error('Recording lookup error:', err);
-    res.status(500).json({ error: 'Server error' });
-  }
-});
-
-// The built React app (npm run build in client/), when present. Deep links
-// like /spreadsheet/12 get index.html; unknown /api paths still 404.
+// The built React app. Deep links like /spreadsheet/12 get index.html;
+// unknown /api paths still 404. Run `npm run build` before starting the server.
 const buildDir = path.join(__dirname, '..', 'client', 'build');
-if (fs.existsSync(path.join(buildDir, 'index.html'))) {
+const hasBuild = fs.existsSync(path.join(buildDir, 'index.html'));
+if (hasBuild) {
   app.use('/static', express.static(path.join(buildDir, 'static'), { maxAge: '1y', immutable: true }));
   app.use(express.static(buildDir, { index: false }));
   app.get(/^\/(?!api\/|socket\.io\/).*/, (req, res) => res.sendFile(path.join(buildDir, 'index.html')));
+} else {
+  app.get('/', (req, res) => {
+    res.status(503).send('Client build not found. Run "npm run build" and restart the server.');
+  });
 }
 
-// Health endpoint: ARI connectivity + basic server status (no auth required).
+// Health endpoint: basic server status (no auth required).
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
     uptime: process.uptime(),
     status: server.listening ? 'listening' : 'stopped',
-    ari: { connected: isAriConnected() },
   });
 });
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
   console.log(`Server running on ${tls ? 'https' : 'http'} port ${PORT}`);
-  // Start Asterisk ARI connection (non-blocking; runs in background)
-  initARI(io);
+  if (!hasBuild) {
+    console.warn('No client build found. Run "npm run build" to serve the app from this server.');
+  }
   // Start the scheduled-callbacks poller (fires due callback origins).
   startScheduler();
+  startMonitor();
 });

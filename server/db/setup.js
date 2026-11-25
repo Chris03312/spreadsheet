@@ -82,7 +82,8 @@ const schema = `
     created_at TIMESTAMP DEFAULT NOW()
   );
 
-  -- Migration: each agent's phone extension, assigned by the admin (one user per extension)
+  -- Legacy: agents used SIP extensions with the removed Asterisk phone server.
+  -- Kept so existing databases migrate cleanly; the app no longer uses it.
   ALTER TABLE users ADD COLUMN IF NOT EXISTS sip_extension VARCHAR(20) UNIQUE;
 
   -- Migration: email is optional (users are created with just a username)
@@ -95,10 +96,17 @@ const schema = `
   ALTER TABLE users ALTER COLUMN role SET DEFAULT 'agent';
   ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'agent'));
   ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(100);
-  -- Migration: SIP password for the agent's browser phone (written into Asterisk's
-  -- pjsip config by the deploy script; handed only to the agent it belongs to)
+  -- Legacy: SIP password for the removed browser phone.
   ALTER TABLE users ADD COLUMN IF NOT EXISTS sip_secret VARCHAR(64) DEFAULT replace(gen_random_uuid()::text, '-', '');
   UPDATE users SET sip_secret = replace(gen_random_uuid()::text, '-', '') WHERE sip_secret IS NULL;
+  -- The agent's own CallGate Android phone (github.com/call-gate-app/android-app),
+  -- set by the agent in the softphone; calls go out through it.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS callgate_url VARCHAR(200);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS callgate_user VARCHAR(100);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS callgate_password VARCHAR(200);
+  -- Secret in the URL the agent's phone posts call events to (routes/callgate-webhook.js).
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS callgate_hook_token VARCHAR(64) DEFAULT replace(gen_random_uuid()::text, '-', '');
+  UPDATE users SET callgate_hook_token = replace(gen_random_uuid()::text, '-', '') WHERE callgate_hook_token IS NULL;
   DROP TABLE IF EXISTS spreadsheet_access;
   ALTER TABLE spreadsheets DROP COLUMN IF EXISTS is_public;
 
@@ -138,6 +146,8 @@ const schema = `
   -- Migration: add sheet_id to existing cells tables (no-op on fresh installs)
   ALTER TABLE cells ADD COLUMN IF NOT EXISTS sheet_id INTEGER REFERENCES sheets(id) ON DELETE CASCADE;
   ALTER TABLE cell_comments ADD COLUMN IF NOT EXISTS sheet_id INTEGER REFERENCES sheets(id) ON DELETE CASCADE;
+  -- Formula stored alongside the computed value (the grid re-evaluates on load)
+  ALTER TABLE cells ADD COLUMN IF NOT EXISTS formula TEXT;
 
   -- Replace the old uniqueness constraint with the sheet-aware one (idempotent)
   ALTER TABLE cells DROP CONSTRAINT IF EXISTS cells_spreadsheet_id_row_index_col_index_key;
@@ -203,6 +213,7 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_call_logs_sheet ON call_logs(sheet_id);
   CREATE INDEX IF NOT EXISTS idx_call_logs_row ON call_logs(spreadsheet_id, sheet_id, row_index);
   CREATE INDEX IF NOT EXISTS idx_call_logs_recording ON call_logs(recording_url) WHERE recording_url IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_call_logs_user_date ON call_logs(user_id, ended_at);
   CREATE INDEX IF NOT EXISTS idx_comments_sheet ON cell_comments(spreadsheet_id, sheet_id);
 
   CREATE TABLE IF NOT EXISTS scheduled_calls (
@@ -221,7 +232,29 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_scheduled_calls_due ON scheduled_calls(status, call_at);
   CREATE INDEX IF NOT EXISTS idx_scheduled_calls_spreadsheet ON scheduled_calls(spreadsheet_id, sheet_id, row_index);
 
-  -- App settings (Asterisk/GOIP config, softphone column mapping), one JSON value per key.
+  -- Numbers agents must never dial. Added by an admin; checked before every
+  -- CallGate dial so a stale lead list cannot bypass it.
+  CREATE TABLE IF NOT EXISTS do_not_call (
+    id SERIAL PRIMARY KEY,
+    phone VARCHAR(20) UNIQUE NOT NULL,
+    reason TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_do_not_call_phone ON do_not_call(phone);
+
+  -- Long-lived refresh tokens (hashed). Access tokens are short-lived; the
+  -- browser exchanges a refresh token for a new pair when it expires.
+  CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash VARCHAR(128) UNIQUE NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
+
+  -- App settings (softphone column mapping), one JSON value per key.
   CREATE TABLE IF NOT EXISTS settings (
     key VARCHAR(50) PRIMARY KEY,
     value JSONB NOT NULL,
@@ -242,41 +275,10 @@ const schema = `
   UPDATE settings SET value = value - 'agent' WHERE key = 'call_columns' AND value ? 'agent';
 `;
 
-// One-time move of the old file/.env Asterisk config into the settings table.
-async function importLegacyAsteriskConfig() {
-  const exists = await pool.query("SELECT 1 FROM settings WHERE key = 'asterisk'");
-  if (exists.rows.length) return;
-  const file = require('path').join(__dirname, '..', 'asterisk-config.json');
-  let saved = {};
-  try {
-    saved = JSON.parse(require('fs').readFileSync(file, 'utf8'));
-    console.log('Imported server/asterisk-config.json into the database — you can delete that file now.');
-  } catch (err) {
-    // no legacy file
-  }
-  const env = process.env;
-  const connection = {
-    ariUrl: env.ARI_URL || '',
-    ariUser: env.ARI_USER || '',
-    ariPassword: env.ARI_PASSWORD || '',
-    ariContext: env.ARI_CONTEXT || 'softphone-app',
-    ...(saved.connection || {}),
-  };
-  delete connection.ariExtension;
-  if (!connection.ariUrl && !saved.agents && !saved.goips) return; // nothing to import
-  const config = {
-    connection,
-    goips: saved.goips || (saved.goip ? [saved.goip] : []),
-    updatedAt: new Date().toISOString(),
-  };
-  await pool.query('INSERT INTO settings (key, value) VALUES ($1, $2)', ['asterisk', JSON.stringify(config)]);
-}
-
 async function setup() {
   try {
     console.log('Setting up database schema...');
     await pool.query(schema);
-    await importLegacyAsteriskConfig();
     console.log('Database schema created successfully!');
   } catch (err) {
     console.error('Error setting up database:', err.message);

@@ -7,7 +7,7 @@ const { getAccess, canManage } = require('../lib/access');
 async function userFromToken(token) {
   const decoded = jwt.verify(token, process.env.JWT_SECRET);
   const { rows } = await pool.query(
-    'SELECT id, username, full_name, role, sip_extension FROM users WHERE id = $1',
+    'SELECT id, username, full_name, role FROM users WHERE id = $1',
     [decoded.id]
   );
   return rows[0] || null;
@@ -15,8 +15,7 @@ async function userFromToken(token) {
 
 async function authenticate(req, res, next) {
   const header = req.headers.authorization;
-  // <audio src> can't send headers, so recordings accept ?token= as well.
-  const token = header && header.startsWith('Bearer ') ? header.slice(7) : req.query.token;
+  const token = header && header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) {
     return res.status(401).json({ error: 'Access denied. No token provided.' });
   }

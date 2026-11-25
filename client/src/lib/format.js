@@ -35,6 +35,9 @@ export function formatTime(ts, withSeconds = false) {
 export const clockTime = (d = new Date()) =>
   d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+// Short date "MM/DD/YYYY", used by the Ctrl+; shortcut.
+export const shortDate = (d = new Date()) => d.toLocaleDateString('en-US');
+
 // Saves a Blob as a file download.
 export function saveBlob(blob, fileName) {
   const url = URL.createObjectURL(blob);

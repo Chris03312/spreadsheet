@@ -43,7 +43,7 @@ function touchSpreadsheet(spreadsheetId, client = pool) {
   );
 }
 
-// Batch upsert of { row, col, value } cells, 500 per statement.
+// Batch upsert of { row, col, value, formula } cells, 500 per statement.
 // skipBlank: true for imports (don't store empty cells); false for edits,
 // where an empty value means the user cleared the cell.
 async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skipBlank = true } = {}) {
@@ -56,7 +56,8 @@ async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skip
     if (!Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0) continue;
     const value = cell.value === null || cell.value === undefined ? '' : String(cell.value);
     if (skipBlank && !value.trim()) continue;
-    byKey.set(`${row}:${col}`, [row, col, value]);
+    const formula = cell.formula === null || cell.formula === undefined ? null : String(cell.formula);
+    byKey.set(`${row}:${col}`, [row, col, value, formula]);
   }
   const list = [...byKey.values()];
 
@@ -64,16 +65,17 @@ async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skip
   for (let j = 0; j < list.length; j += CHUNK) {
     const values = [];
     const params = [];
-    for (const [row, col, value] of list.slice(j, j + CHUNK)) {
+    for (const [row, col, value, formula] of list.slice(j, j + CHUNK)) {
       const b = params.length;
-      params.push(spreadsheetId, sheetId, row, col, value, userId);
-      values.push(`($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, NOW())`);
+      params.push(spreadsheetId, sheetId, row, col, value, formula, userId);
+      values.push(`($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, NOW())`);
     }
     await client.query(
-      `INSERT INTO cells (spreadsheet_id, sheet_id, row_index, col_index, value, updated_by, updated_at)
+      `INSERT INTO cells (spreadsheet_id, sheet_id, row_index, col_index, value, formula, updated_by, updated_at)
        VALUES ${values.join(', ')}
        ON CONFLICT (spreadsheet_id, sheet_id, row_index, col_index)
-       DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+       DO UPDATE SET value = EXCLUDED.value, formula = EXCLUDED.formula,
+                     updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
       params
     );
   }

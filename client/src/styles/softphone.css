@@ -845,54 +845,96 @@
 }
 
 
-/* Hotkey settings (keyboard button in the header) */
-.softphone-hotkeys {
-  margin: 0 14px 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 12px;
+/* CallGate phone + recordings settings (inside the softphone) */
+.softphone-view { padding: 10px 14px 14px; }
+.softphone-view-back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 10px; padding: 0; border: 0; background: none; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.softphone-view-back:hover { color: var(--text); }
+.softphone-callgate { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.softphone-callgate-title { font-weight: 600; }
+.softphone-callgate label { display: flex; flex-direction: column; gap: 2px; color: var(--text-muted); }
+.softphone-callgate .softphone-input { width: 100%; box-sizing: border-box; }
+.softphone-callgate-row { display: flex; gap: 6px; }
+.softphone-callgate-ip { flex: 1; }
+.softphone-callgate-port { width: 70px; }
+.softphone-callgate-actions { display: flex; gap: 6px; justify-content: flex-end; }
+
+.softphone-settings-sep { height: 1px; margin: 14px 0 10px; background: var(--border); }
+
+/* Recordings (stored on the agent's PC) */
+.softphone-recordings-settings { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.softphone-recordings-note { display: flex; align-items: flex-start; gap: 5px; margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.softphone-recordings-folder { display: flex; flex-direction: column; gap: 2px; }
+.softphone-recordings-folder-label { color: var(--text-muted); font-size: 11px; }
+.softphone-recordings-folder-name { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.softphone-recordings-actions { display: flex; gap: 6px; }
+.softphone-recordings-toggle { display: flex; align-items: center; gap: 7px; color: var(--text); cursor: pointer; }
+.softphone-recordings-toggle input { accent-color: var(--accent); }
+
+.softphone-recordings-panel { display: flex; flex-direction: column; gap: 8px; min-height: 120px; }
+.softphone-recordings-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+.softphone-recordings-head span { display: inline-flex; align-items: center; gap: 5px; }
+.softphone-recordings-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 10px; color: var(--text-muted); font-size: 12px; text-align: center; }
+.softphone-recordings-list { display: flex; flex-direction: column; gap: 4px; max-height: 230px; overflow-y: auto; }
+.softphone-recording-item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; }
+.softphone-recording-play { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 0; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); cursor: pointer; flex-shrink: 0; }
+.softphone-recording-info { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.softphone-recording-number { font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.softphone-recording-meta { font-size: 10.5px; color: var(--text-muted); }
+.softphone-icon-btn.danger { color: var(--danger); }
+.softphone-minibar-number { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-secondary); font-family: var(--font-mono); }
+.softphone-minibar-timer { font-size: 11px; color: var(--success); font-variant-numeric: tabular-nums; }
+.softphone-recordings-head-actions { display: flex; align-items: center; gap: 2px; }
+.recording-warning { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 6px; background: var(--warning-soft, #fffbeb); color: var(--warning-text, #92400e); font-size: 10.5px; }
+.recording-warning span { flex: 1; }
+.recording-storage { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--text-muted); padding: 0 2px; }
+.folder-permission { color: var(--warning); }
+
+/* Call history drawer: grows out of the panel's right edge. */
+.softphone-panel.with-drawer {
+  width: 620px;
+  max-width: calc(100vw - 24px);
+  transition: width 180ms var(--ease, ease);
 }
 
-.softphone-hotkey-row {
+.softphone-panel.with-drawer > *:not(.softphone-drawer) {
+  width: 300px;
+  flex-shrink: 0;
+}
+
+.softphone-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 320px;
+  max-width: 100%;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 0;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+  animation: softphoneDrawerIn 180ms var(--ease, ease);
 }
 
-.softphone-hotkey-label {
+@keyframes softphoneDrawerIn {
+  from { opacity: 0; transform: translateX(24px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.softphone-drawer .call-history-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.softphone-drawer .call-history-list {
   flex: 1;
-  color: var(--text);
+  min-height: 0;
+  overflow-y: auto;
 }
 
-.softphone-hotkey-key {
-  min-width: 90px;
-  padding: 3px 8px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.softphone-hotkey-key.recording {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.softphone-hotkey-clear {
-  border: none;
-  background: none;
-  color: var(--text-muted);
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.softphone-hotkey-hint {
-  margin-top: 4px;
-  color: var(--text-muted);
+.softphone-icon-btn.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
 }

@@ -5,7 +5,7 @@ const { Server } = require('socket.io');
 const pool = require('./db/pool');
 const { userFromToken } = require('./middleware/auth');
 const { getAccess } = require('./lib/access');
-const { registerCallSocketHandlers } = require('./ari');
+const { registerCallSocketHandlers, attachSocketServer } = require('./softphone');
 
 let io = null;
 // Viewers per sheet: sheetId -> Map(socketId -> { id, username, full_name, role, access }).
@@ -32,6 +32,8 @@ function createSocketServer(server, allowedOrigins) {
   io = new Server(server, {
     cors: { origin: allowedOrigins, methods: ['GET', 'POST'] },
   });
+  // The call engine emits progress to the agent's `call:user:<id>` room.
+  attachSocketServer(io);
 
   io.use(async (socket, next) => {
     try {

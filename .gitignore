@@ -2,6 +2,4 @@ node_modules/
 client/node_modules/
 client/build/
 .env
-server/asterisk-config.json
 .claude/
-server/asterisk/
