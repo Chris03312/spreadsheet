@@ -1,3 +1,4 @@
+const { Client } = require('pg');
 const pool = require('./pool');
 
 const schema = `
@@ -113,6 +114,10 @@ const schema = `
   -- Migration: mark the compiled "All User Uploads" spreadsheet (no-op on fresh installs)
   ALTER TABLE spreadsheets ADD COLUMN IF NOT EXISTS is_compiled BOOLEAN DEFAULT false;
 
+  -- Trash: deleted spreadsheets keep their data until they are restored.
+  ALTER TABLE spreadsheets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP;
+  CREATE INDEX IF NOT EXISTS idx_spreadsheets_deleted ON spreadsheets(deleted_at);
+
   -- Campaigns: every uploaded spreadsheet belongs to one. Dropdown options are
   -- universal (campaign_id NULL) or per campaign; a campaign's list for a column
   -- replaces the universal list for that column.
@@ -165,9 +170,31 @@ const schema = `
   SET sheet_id = (SELECT id FROM sheets sh WHERE sh.spreadsheet_id = c.spreadsheet_id LIMIT 1)
   WHERE c.sheet_id IS NULL;
 
-  CREATE INDEX IF NOT EXISTS idx_cells_spreadsheet ON cells(spreadsheet_id);
   CREATE INDEX IF NOT EXISTS idx_cells_sheet ON cells(sheet_id);
-  CREATE INDEX IF NOT EXISTS idx_cells_position ON cells(spreadsheet_id, sheet_id, row_index, col_index);
+
+  -- Row order (lib/rowOrder.js): row_index in cells and friends is a permanent
+  -- row id; a row's position on screen is its rank by ord. Inserting a row adds
+  -- one entry here instead of renumbering every cell below it.
+  CREATE TABLE IF NOT EXISTS sheet_rows (
+    sheet_id INTEGER NOT NULL REFERENCES sheets(id) ON DELETE CASCADE,
+    rid INTEGER NOT NULL,
+    ord DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (sheet_id, rid)
+  );
+  CREATE INDEX IF NOT EXISTS idx_sheet_rows_ord ON sheet_rows(sheet_id, ord);
+  -- Existing sheets: their row numbers become row ids, in the same order (no cell is rewritten).
+  INSERT INTO sheet_rows (sheet_id, rid, ord)
+  SELECT s.id, g, g * 1024
+  FROM sheets s
+  CROSS JOIN LATERAL generate_series(0, GREATEST(
+    (SELECT max(row_index) FROM cells c WHERE c.sheet_id = s.id),
+    (SELECT max(row_index) FROM cell_styles cs WHERE cs.sheet_id = s.id),
+    (SELECT max(row_index) FROM cell_comments cc WHERE cc.sheet_id = s.id))) g
+  WHERE NOT EXISTS (SELECT 1 FROM sheet_rows r WHERE r.sheet_id = s.id);
+  -- The unique (spreadsheet_id, sheet_id, row_index, col_index) index already
+  -- serves these; the copies only slowed every cell write (imports most).
+  DROP INDEX IF EXISTS idx_cells_spreadsheet;
+  DROP INDEX IF EXISTS idx_cells_position;
   DROP INDEX IF EXISTS idx_cells_agent_lookup; -- was for per-agent row lookups (removed)
   CREATE INDEX IF NOT EXISTS idx_comments_spreadsheet ON cell_comments(spreadsheet_id);
   CREATE INDEX IF NOT EXISTS idx_styles_sheet ON cell_styles(spreadsheet_id, sheet_id);
@@ -214,6 +241,59 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_call_logs_row ON call_logs(spreadsheet_id, sheet_id, row_index);
   CREATE INDEX IF NOT EXISTS idx_call_logs_recording ON call_logs(recording_url) WHERE recording_url IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_call_logs_user_date ON call_logs(user_id, ended_at);
+
+  -- Formatting beyond bold/italic/colors (font, size, underline, strikethrough,
+  -- alignment, wrap, rotation, number format), as FortuneSheet cell attributes:
+  -- { ff, fs, un, cl, ht, vt, tb, tr, ct, v }.
+  ALTER TABLE cell_styles ADD COLUMN IF NOT EXISTS extra JSONB;
+
+  -- Sheet-level layout: merged cells, borders, freeze panes, hidden rows and
+  -- columns, conditional formatting. One JSON document per sheet.
+  CREATE TABLE IF NOT EXISTS sheet_config (
+    sheet_id INTEGER PRIMARY KEY REFERENCES sheets(id) ON DELETE CASCADE,
+    spreadsheet_id INTEGER REFERENCES spreadsheets(id) ON DELETE CASCADE,
+    config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+  );
+
+  -- Edit history of each cell ("Show edit history"): previous value, new value,
+  -- who and when. Written by the cell save route; rows/columns inserted or
+  -- deleted shift these like the cells themselves (lib/cells.js).
+  CREATE TABLE IF NOT EXISTS cell_history (
+    id BIGSERIAL PRIMARY KEY,
+    spreadsheet_id INTEGER REFERENCES spreadsheets(id) ON DELETE CASCADE,
+    sheet_id INTEGER REFERENCES sheets(id) ON DELETE CASCADE,
+    row_index INTEGER NOT NULL,
+    col_index INTEGER NOT NULL,
+    old_value TEXT,
+    new_value TEXT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_cell_history_cell ON cell_history(sheet_id, row_index, col_index, created_at DESC);
+  -- Set when an edit was refused and put back (e.g. a Dialing Time outside the
+  -- allowed window): new_value is what was tried, old_value what was kept.
+  ALTER TABLE cell_history ADD COLUMN IF NOT EXISTS note TEXT;
+  -- Admin Activity feed: newest first across all spreadsheets.
+  CREATE INDEX IF NOT EXISTS idx_cell_history_created ON cell_history(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at DESC);
+
+  -- Call recordings uploaded by the agents' gateway phones (gateway-app/).
+  -- Each is linked to its call log (call_logs.recording_url) by agent, number
+  -- and time; whichever of the two arrives second makes the link.
+  CREATE TABLE IF NOT EXISTS call_recordings (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    phone_number VARCHAR(50),
+    direction VARCHAR(10),
+    started_at TIMESTAMPTZ,
+    duration_sec INTEGER DEFAULT 0,
+    file_name TEXT NOT NULL UNIQUE,
+    call_log_id INTEGER REFERENCES call_logs(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_call_recordings_unlinked ON call_recordings(user_id, started_at) WHERE call_log_id IS NULL;
   CREATE INDEX IF NOT EXISTS idx_comments_sheet ON cell_comments(spreadsheet_id, sheet_id);
 
   CREATE TABLE IF NOT EXISTS scheduled_calls (
@@ -253,6 +333,8 @@ const schema = `
     created_at TIMESTAMP DEFAULT NOW()
   );
   CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
+  -- The role and name a session signed in with; kept until the next sign-in.
+  ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS profile JSONB;
 
   -- App settings (softphone column mapping), one JSON value per key.
   CREATE TABLE IF NOT EXISTS settings (
@@ -275,8 +357,32 @@ const schema = `
   UPDATE settings SET value = value - 'agent' WHERE key = 'call_columns' AND value ? 'agent';
 `;
 
+// Creates DB_NAME if it doesn't exist, connecting to the built-in "postgres"
+// database with the same login (which must be allowed to create databases).
+async function ensureDatabase() {
+  const name = process.env.DB_NAME;
+  if (!name) throw new Error('DB_NAME is not set in .env.');
+  const client = new Client({
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+    database: 'postgres',
+  });
+  await client.connect();
+  try {
+    const { rows } = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [name]);
+    if (rows.length) return;
+    await client.query(`CREATE DATABASE ${client.escapeIdentifier(name)}`);
+    console.log(`Created database "${name}".`);
+  } finally {
+    await client.end();
+  }
+}
+
 async function setup() {
   try {
+    await ensureDatabase();
     console.log('Setting up database schema...');
     await pool.query(schema);
     console.log('Database schema created successfully!');

@@ -3,11 +3,13 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
+const rowOrder = require('../lib/rowOrder');
 
 const router = express.Router();
 const canView = requireSpreadsheetAccess('view');
 
 // WHERE clause for call_logs (alias cl) of this spreadsheet, optionally narrowed to a sheet / row.
+// rowIndex is a position on screen; call_logs store the row id (lib/rowOrder.js).
 async function logScope(req, { sheetId, rowIndex } = {}) {
   const params = [req.params.id];
   const where = ['cl.spreadsheet_id = $1'];
@@ -16,7 +18,8 @@ async function logScope(req, { sheetId, rowIndex } = {}) {
     where.push(`cl.sheet_id = $${params.length}`);
   }
   if (rowIndex !== undefined && rowIndex !== '') {
-    params.push(Number(rowIndex));
+    const [rid] = sheetId ? await rowOrder.ridsForRead(sheetId, [Number(rowIndex)]) : [null];
+    params.push(rid ?? -2); // no such row: matches nothing
     where.push(`cl.row_index = $${params.length}`);
   }
   return { where: where.join(' AND '), params };
@@ -35,7 +38,7 @@ router.get('/:id/call-logs', canView, async (req, res) => {
        LIMIT 200`,
       scope.params
     );
-    res.json(result.rows);
+    res.json(await rowOrder.withPositions(result.rows));
   } catch (err) {
     console.error('Error fetching call logs:', err);
     res.status(500).json({ error: 'Failed to fetch call logs' });
@@ -47,10 +50,10 @@ router.get('/:id/call-log-rows', canView, async (req, res) => {
   try {
     const scope = await logScope(req, { sheetId: req.query.sheet_id });
     const result = await pool.query(
-      `SELECT DISTINCT cl.row_index FROM call_logs cl WHERE ${scope.where} AND cl.row_index >= 0`,
+      `SELECT DISTINCT cl.sheet_id, cl.row_index FROM call_logs cl WHERE ${scope.where} AND cl.row_index >= 0`,
       scope.params
     );
-    res.json(result.rows.map((r) => r.row_index));
+    res.json((await rowOrder.withPositions(result.rows)).map((r) => r.row_index).filter((r) => r >= 0));
   } catch (err) {
     console.error('Error fetching call log rows:', err);
     res.status(500).json({ error: 'Failed to fetch call log rows' });
@@ -133,7 +136,7 @@ router.get('/:id/analytics', canView, async (req, res) => {
         params
       ),
     ]);
-    res.json({ perRow: rows.rows, overall: overall.rows[0], recent: recent.rows });
+    res.json({ perRow: await rowOrder.withPositions(rows.rows), overall: overall.rows[0], recent: await rowOrder.withPositions(recent.rows) });
   } catch (err) {
     console.error('Error computing analytics:', err.message);
     res.status(500).json({ error: 'Failed to compute analytics' });

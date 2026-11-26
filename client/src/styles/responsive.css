@@ -253,6 +253,25 @@
     min-width: 28px;
   }
 
+  /* Keyboard tip is noise on touch screens; buttons keep their full labels */
+  .formatbar-hint {
+    display: none;
+  }
+
+  .spreadsheet-formatbar .btn {
+    flex-shrink: 0;
+  }
+
+  /* Navbar: the account name stays, the role badge goes */
+  .navbar-user .role-badge {
+    display: none;
+  }
+
+  .navbar-right {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
   /* Dock softphone + call history as bottom sheets on phones */
   .softphone-panel {
     left: 8px !important;
@@ -265,6 +284,32 @@
 
   .softphone-panel.minimized {
     width: auto !important;
+  }
+
+  /* Call history covers the whole sheet instead of growing sideways */
+  .softphone-panel.with-drawer > *:not(.softphone-drawer) {
+    width: auto;
+  }
+
+  .softphone-panel.with-drawer {
+    min-height: 50vh;
+  }
+
+  .softphone-drawer {
+    width: 100%;
+    border-left: none;
+    z-index: 3;
+  }
+
+  /* Bigger touch targets */
+  .softphone-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .softphone-minibar-btn {
+    width: 28px;
+    height: 28px;
   }
 
   .call-history-overlay {

@@ -20,11 +20,11 @@ campaigns; agents work only the rows assigned to them.
 
 - **Real-time collaboration** — live cell updates and cursors, filtered so agents never
   receive other agents' rows
-- **Excel-like grid** (FortuneSheet) with tabs, formatting, highlights, comments, formulas, and undo/redo
+- **Google-Sheets-style grid** (Glide Data Grid; rows load as you scroll, so 100k+ row tabs stay fast) with tabs, formatting, highlights, comments, dropdown columns, and undo/redo
 - **Upload .xlsx/.xls/.csv** — each worksheet becomes a tab; **export** any sheet to .xlsx
 - **Dropdown columns** — universal or per campaign (a campaign's list replaces the universal one)
 - **Softphone** — dial from a row through a CallGate phone, auto-fill dialing/talk/end times
-  and call outcome, call logs with notes, and mic recordings saved on the agent's own PC
+  and call outcome, and a call log for every call
 - **Calling queue** — Uncalled / Callbacks / All filters, search, progress, and auto-advance to the
   next lead once the configured outcome column is filled
 - **Callbacks** — schedule, list, cancel, and dial follow-ups from the spreadsheet
@@ -45,6 +45,9 @@ The steps below run the app on a development PC with the React dev server.
 - PostgreSQL 14+
 
 ### 1. Create the database
+
+Optional: `npm run db:setup` (step 4) creates `DB_NAME` if it doesn't exist, when
+`DB_USER` may create databases (the `postgres` user can). To create it by hand:
 
 ```bash
 psql -U postgres -c "CREATE DATABASE spreadsheet_db;"

@@ -9,7 +9,7 @@
 // create an import cycle with AuthContext.
 
 // Logging in/out and refreshing handle their own auth; retrying them would loop.
-const SKIP = ['/api/auth/login', '/api/auth/register', '/api/auth/refresh', '/api/auth/logout'];
+const SKIP = ['/api/auth/login', '/api/auth/refresh', '/api/auth/logout'];
 
 let handlers = null;
 let restore = null;

@@ -1,11 +1,15 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import Login from './pages/Login';
-import Register from './pages/Register';
 import Dashboard from './pages/Dashboard';
-import SpreadsheetView from './pages/SpreadsheetView';
 import AdminPanel from './pages/AdminPanel';
+import Trash from './pages/Trash';
+// The sheet screen (Glide grid, rows loaded as you scroll; docs/REFACTOR-BIG-SHEETS.md),
+// loaded only when a spreadsheet is opened.
+const SheetView = lazy(() => import('./pages/SheetView'));
+import BackgroundTasks from './components/BackgroundTasks';
+import { ConfirmProvider } from './components/ConfirmDialog';
 // Order matters: later files (e.g. responsive) override earlier ones.
 import './styles/base.css';
 import './styles/dashboard.css';
@@ -41,24 +45,30 @@ function AppRoutes() {
   const addAccount = location.state && location.state.addAccount;
 
   return (
+    <>
     <div key={location.pathname} className="page">
       <Routes>
         <Route path="/login" element={user && !addAccount ? <Navigate to="/" /> : <Login />} />
-        <Route path="/register" element={user && !addAccount ? <Navigate to="/" /> : <Register />} />
         <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
-        <Route path="/spreadsheet/:id" element={<PrivateRoute><SpreadsheetView /></PrivateRoute>} />
+        <Route path="/spreadsheet/:id" element={<PrivateRoute><Suspense fallback={null}><SheetView /></Suspense></PrivateRoute>} />
         <Route path="/admin" element={<AdminRoute><AdminPanel /></AdminRoute>} />
+        <Route path="/trash" element={<PrivateRoute><Trash /></PrivateRoute>} />
       </Routes>
     </div>
+    {/* Imports and duplicates keep running and reporting while people move between pages. */}
+    {user && <BackgroundTasks />}
+    </>
   );
 }
 
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <ConfirmProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </ConfirmProvider>
     </AuthProvider>
   );
 }

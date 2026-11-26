@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarClock, Phone, X, Loader2, Trash2, CalendarPlus } from 'lucide-react';
 import { formatTime } from '../../lib/format';
+import { useConfirm } from '../ConfirmDialog';
 
 function localInput(date) {
   const d = new Date(date);
@@ -14,6 +15,7 @@ function localInput(date) {
 export default function CallbacksPanel({
   spreadsheetId, sheetId, headers, seed, onClose, onDial, onChanged,
 }) {
+  const confirm = useConfirm();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -73,7 +75,14 @@ export default function CallbacksPanel({
   };
 
   const cancel = async (item) => {
-    if (!window.confirm('Cancel this callback?')) return;
+    const ok = await confirm({
+      title: 'Cancel this callback?',
+      message: `The callback to ${item.phone_number} will not be dialed.`,
+      confirmLabel: 'Cancel callback',
+      cancelLabel: 'Keep it',
+      danger: true,
+    });
+    if (!ok) return;
     const res = await fetch(`/api/scheduled-calls/${item.id}/cancel`, { method: 'POST', headers });
     if (res.ok) {
       await load();
@@ -141,7 +150,7 @@ export default function CallbacksPanel({
                   <button
                     className="btn btn-sm btn-primary"
                     onClick={() => onDial({ number: item.phone_number, row: item.row_index })}
-                    title="Call now through your CallGate phone"
+                    title="Call now through your gateway phone"
                   >
                     <Phone size={12} /> Call
                   </button>

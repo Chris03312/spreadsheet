@@ -2,15 +2,21 @@ const jwt = require('jsonwebtoken');
 const pool = require('../db/pool');
 const { getAccess, canManage } = require('../lib/access');
 
-// Verifies the JWT, then reloads the user so role changes and deletions take
-// effect immediately instead of when the 24h token expires.
+// Verifies the JWT, then checks the account still exists (a deleted user is
+// locked out at once). Role and name come from the token: an admin's change
+// to them applies at the user's next sign-in (see routes/auth.js).
 async function userFromToken(token) {
   const decoded = jwt.verify(token, process.env.JWT_SECRET);
   const { rows } = await pool.query(
     'SELECT id, username, full_name, role FROM users WHERE id = $1',
     [decoded.id]
   );
-  return rows[0] || null;
+  if (!rows[0]) return null;
+  return {
+    ...rows[0],
+    role: decoded.role || rows[0].role,
+    full_name: decoded.full_name !== undefined ? decoded.full_name : rows[0].full_name,
+  };
 }
 
 async function authenticate(req, res, next) {

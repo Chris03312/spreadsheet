@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Call Gateway</string>
+    <string name="accessibility_label">Call Gateway call recording</string>
+    <string name="accessibility_description">Lets Call Gateway record calls through the microphone. It does not read the screen or anything you type.</string>
+</resources>

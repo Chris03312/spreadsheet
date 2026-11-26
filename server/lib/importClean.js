@@ -1,8 +1,10 @@
-// Import cleanup: normalize phone-like columns, report duplicates, and split
-// worksheets larger than the grid's practical editing limit into tabs.
+// Import cleanup: normalize phone-like columns, report duplicates, and (when a
+// limit is passed explicitly) split oversized worksheets into tabs. Imports
+// keep the uploaded tab layout: a one-sheet file opens as one sheet.
 const { normalizePhone } = require('./phone');
 
-const DEFAULT_MAX_ROWS = 10000;
+// No split by default; the viewer loads big tabs in pages.
+const DEFAULT_MAX_ROWS = Infinity;
 const lower = (v) => String(v || '').trim().toLowerCase();
 
 function phoneColumnIndexes(cells, fragments) {
@@ -15,25 +17,21 @@ function phoneColumnIndexes(cells, fragments) {
   return cols;
 }
 
+// Splits a sheet over the row limit into tabs. Every tab repeats the header
+// (row 0) and holds up to maxRows - 1 data rows right below it, so no data
+// row ever lands on a header row.
 function splitSheet(sheet, maxRows) {
   const maxRow = sheet.cells.reduce((m, c) => Math.max(m, c.row), 0);
   if (maxRow < maxRows) return [sheet];
+  const perTab = maxRows - 1;
   const header = sheet.cells.filter((c) => c.row === 0);
-  const body = sheet.cells.filter((c) => c.row > 0);
-  const count = Math.ceil((maxRow + 1) / maxRows);
-  const out = [];
-  for (let i = 0; i < count; i += 1) {
-    const start = i * maxRows;
-    const end = start + maxRows;
-    const cells = [
-      ...header,
-      ...body
-        .filter((c) => c.row >= start && c.row < end)
-        .map((c) => ({ ...c, row: c.row - start })),
-    ];
-    out.push({ name: `${sheet.name} (${i + 1})`.slice(0, 255), cells });
+  const tabs = Array.from({ length: Math.ceil(maxRow / perTab) }, () => [...header]);
+  for (const c of sheet.cells) {
+    if (c.row === 0) continue;
+    const i = Math.floor((c.row - 1) / perTab); // data rows 1..perTab -> tab 0, and so on
+    tabs[i].push({ ...c, row: c.row - i * perTab });
   }
-  return out;
+  return tabs.map((cells, i) => ({ name: `${sheet.name} (${i + 1})`.slice(0, 255), cells }));
 }
 
 /**

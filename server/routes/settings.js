@@ -23,11 +23,34 @@ router.put('/call-columns', requireRole('admin'), async (req, res) => {
     const clean = {};
     for (const f of FIELDS) {
       const list = Array.isArray(req.body[f]) ? req.body[f] : [];
-      clean[f] = [...new Set(list.map((v) => String(v).trim().toLowerCase()).filter(Boolean))];
+      clean[f] = [...new Set(list.map((v) => String(v).replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase()).filter(Boolean))];
     }
     res.json(await setSetting('call_columns', clean));
   } catch (err) {
     console.error('Save call columns error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Call rules: { dialingTimeWindowMinutes } — agents may only enter a Dialing
+// Time within this many minutes of the real time (0 = off). See lib/dialingRule.js.
+router.get('/call-rules', async (req, res) => {
+  try {
+    res.json(await getSetting('call_rules', { dialingTimeWindowMinutes: 0 }));
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.put('/call-rules', requireRole('admin'), async (req, res) => {
+  const minutes = Number(req.body && req.body.dialingTimeWindowMinutes);
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
+    return res.status(400).json({ error: 'Enter whole minutes from 0 (off) to 1440.' });
+  }
+  try {
+    res.json(await setSetting('call_rules', { dialingTimeWindowMinutes: minutes }));
+  } catch (err) {
+    console.error('Save call rules error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });

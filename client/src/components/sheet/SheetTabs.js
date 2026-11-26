@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Plus, XCircle } from 'lucide-react';
+import { useConfirm, usePrompt } from '../ConfirmDialog';
 
 // Tabs along the bottom of the grid; editors can add, rename (double-click) and delete.
 export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, activeSheetId, setActiveSheetId, canEdit, showError }) {
+  const confirm = useConfirm();
+  const prompt = usePrompt();
   const base = `/api/spreadsheets/${spreadsheetId}/sheets`;
 
   const request = async (url, options, failMsg) => {
@@ -16,7 +19,14 @@ export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, a
   };
 
   const addSheet = async () => {
-    const name = window.prompt('Sheet name:', `Sheet ${sheets.length + 1}`);
+    const name = await prompt({
+      title: 'Add sheet',
+      message: 'Give the new tab a name.',
+      inputLabel: 'Sheet name',
+      inputPlaceholder: 'Sheet name',
+      defaultValue: `Sheet ${sheets.length + 1}`,
+      confirmLabel: 'Add sheet',
+    });
     if (!name || !name.trim()) return;
     const sheet = await request(base, { method: 'POST', body: JSON.stringify({ name: name.trim() }) }, 'Failed to add sheet.');
     if (sheet) {
@@ -26,23 +36,42 @@ export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, a
   };
 
   const renameSheet = async (sheet) => {
-    const name = window.prompt('Rename sheet:', sheet.name);
+    const name = await prompt({
+      title: 'Rename sheet',
+      inputLabel: 'Sheet name',
+      inputPlaceholder: 'Sheet name',
+      defaultValue: sheet.name,
+      confirmLabel: 'Rename',
+    });
     if (!name || !name.trim() || name.trim() === sheet.name) return;
     const updated = await request(`${base}/${sheet.id}`, { method: 'PUT', body: JSON.stringify({ name: name.trim() }) }, 'Failed to rename sheet.');
     if (updated) setSheets((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
 
   const deleteSheet = async (sheet) => {
-    if (!window.confirm(`Delete sheet "${sheet.name}"?`)) return;
+    const ok = await confirm({
+      title: 'Delete sheet?',
+      message: `Delete the sheet “${sheet.name}” and its data? This cannot be undone.`,
+      confirmLabel: 'Delete sheet',
+      danger: true,
+    });
+    if (!ok) return;
     if (!(await request(`${base}/${sheet.id}`, { method: 'DELETE' }, 'Failed to delete sheet.'))) return;
     const remaining = sheets.filter((s) => s.id !== sheet.id);
     setSheets(remaining);
     if (activeSheetId === sheet.id && remaining.length > 0) setActiveSheetId(remaining[0].id);
   };
 
+  // Keep the active tab (e.g. one just added) in view when the tabs scroll.
+  const scrollRef = useRef(null);
+  useEffect(() => {
+    const el = scrollRef.current && scrollRef.current.querySelector('.sheet-tab.active');
+    if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeSheetId, sheets.length]);
+
   return (
     <div className="sheet-tabs">
-      <div className="sheet-tabs-scroll">
+      <div className="sheet-tabs-scroll" ref={scrollRef}>
         {sheets.length === 0 && <span className="sheet-tabs-empty">No sheets</span>}
         {sheets.map((s) => (
           <div

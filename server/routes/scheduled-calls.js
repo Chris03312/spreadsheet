@@ -5,6 +5,7 @@ const express = require('express');
 const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { getAccess } = require('../lib/access');
+const rowOrder = require('../lib/rowOrder');
 
 const router = express.Router();
 router.use(authenticate);
@@ -30,6 +31,9 @@ async function ownEntry(req, res) {
 async function insertCalls(req, spreadsheetId, sheetId, items) {
   const valid = items.filter((i) => i.phone_number && i.call_at && !isNaN(new Date(i.call_at).getTime()));
   if (valid.length === 0) return [];
+  // rowIndex is a position on screen; scheduled_calls store the row id (lib/rowOrder.js).
+  const positions = valid.map((i) => (Number.isInteger(i.rowIndex) && i.rowIndex >= 0 ? i.rowIndex : null));
+  const rids = sheetId ? await rowOrder.ridsForRead(sheetId, positions.map((p) => (p === null ? -1 : p))) : positions.map(() => null);
   const result = await pool.query(
     `INSERT INTO scheduled_calls
        (spreadsheet_id, sheet_id, row_index, phone_number, user_id, call_at, notes)
@@ -38,13 +42,13 @@ async function insertCalls(req, spreadsheetId, sheetId, items) {
      RETURNING *`,
     [
       spreadsheetId, sheetId, req.user.id,
-      valid.map((i) => (Number.isInteger(i.rowIndex) ? i.rowIndex : null)),
+      positions.map((p, i) => (p === null ? null : rids[i])),
       valid.map((i) => String(i.phone_number).trim().slice(0, 50)),
       valid.map((i) => new Date(i.call_at)),
       valid.map((i) => i.notes || null),
     ]
   );
-  return result.rows;
+  return rowOrder.withPositions(result.rows);
 }
 
 // GET /api/scheduled-calls?spreadsheetId=&sheetId=
@@ -72,7 +76,7 @@ router.get('/', async (req, res) => {
        LIMIT 500`,
       params
     );
-    res.json(result.rows);
+    res.json(await rowOrder.withPositions(result.rows));
   } catch (err) {
     console.error('Error fetching scheduled calls:', err.message);
     res.status(500).json({ error: 'Failed to fetch scheduled calls' });
@@ -127,7 +131,7 @@ router.put('/:id', async (req, res) => {
        RETURNING *`,
       [req.params.id, call_at ? new Date(call_at) : null, notes ?? null]
     );
-    res.json(result.rows[0]);
+    res.json((await rowOrder.withPositions(result.rows))[0]);
   } catch (err) {
     console.error('Error updating scheduled call:', err.message);
     res.status(500).json({ error: 'Failed to update scheduled call' });
@@ -141,7 +145,7 @@ router.post('/:id/cancel', async (req, res) => {
       "UPDATE scheduled_calls SET status = 'cancelled' WHERE id = $1 RETURNING *",
       [req.params.id]
     );
-    res.json(result.rows[0]);
+    res.json((await rowOrder.withPositions(result.rows))[0]);
   } catch (err) {
     console.error('Error cancelling scheduled call:', err.message);
     res.status(500).json({ error: 'Failed to cancel scheduled call' });

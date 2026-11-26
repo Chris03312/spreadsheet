@@ -1,0 +1,53 @@
+package com.callcenter.gateway;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.security.SecureRandom;
+
+/** The gateway's settings: API login, port, and how calls are recorded. */
+final class Prefs {
+    static final String SOURCE_MIC = "mic";
+    static final String SOURCE_VOICE_CALL = "voice_call";
+    static final String SOURCE_VOICE_COMMUNICATION = "voice_communication";
+
+    private final SharedPreferences sp;
+
+    Prefs(Context context) {
+        sp = context.getSharedPreferences("gateway", Context.MODE_PRIVATE);
+        if (!sp.contains("password")) {
+            // First run: a random API password the agent copies into the softphone.
+            sp.edit().putString("username", "admin").putString("password", randomPassword()).apply();
+        }
+    }
+
+    int port() { return sp.getInt("port", 8084); }
+    String username() { return sp.getString("username", "admin"); }
+    String password() { return sp.getString("password", ""); }
+    boolean speaker() { return sp.getBoolean("speaker", true); }
+    String audioSource() { return sp.getString("audio_source", SOURCE_MIC); }
+    String webhooksJson() { return sp.getString("webhooks", "[]"); }
+    /** Phone account id of the SIM used for outgoing calls; "" = the phone's default. */
+    String simAccountId() { return sp.getString("sim_account", ""); }
+    void setSimAccountId(String id) { sp.edit().putString("sim_account", id).apply(); }
+
+    void saveLogin(String username, String password, int port) {
+        sp.edit().putString("username", username).putString("password", password).putInt("port", port).apply();
+    }
+
+    /** Off = the gateway stays stopped (also after a reboot) until turned back on. */
+    boolean enabled() { return sp.getBoolean("enabled", true); }
+    void setEnabled(boolean on) { sp.edit().putBoolean("enabled", on).apply(); }
+
+    void setSpeaker(boolean on) { sp.edit().putBoolean("speaker", on).apply(); }
+    void setAudioSource(String source) { sp.edit().putString("audio_source", source).apply(); }
+    void setWebhooksJson(String json) { sp.edit().putString("webhooks", json).apply(); }
+
+    private static String randomPassword() {
+        String chars = "abcdefghjkmnpqrstuvwxyz23456789";
+        SecureRandom random = new SecureRandom();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10; i++) sb.append(chars.charAt(random.nextInt(chars.length())));
+        return sb.toString();
+    }
+}

@@ -4,7 +4,7 @@
 
 Calls are placed by the agent's own **CallGate phone** (an Android phone with a SIM). The browser is
 only the control panel: the agent talks on the phone, so there is no browser audio, mute, hold, or
-server-side call recording.
+call recording in the app.
 
 ## Before the first call (once per agent)
 
@@ -23,8 +23,8 @@ server-side call recording.
    (`639…`, spaces, and dashes are fine too). Other numbers are refused.
 3. The phone dials the customer. When the call connects, the panel shows **In Call** and writes the
    **Talk Start Time** into the row.
-4. Click **End Call** (or hang up on the phone). The **End Time** and outcome are written into the row.
-5. Optionally add **notes** and a call state, then **Save**. The call appears in the row's **Call History**.
+4. Click **End Call** (or hang up on the phone). The **End Time** and outcome are written into the row,
+   and the call is logged in the row's **Call History** automatically.
 
 ## Calling queue
 
@@ -42,18 +42,13 @@ can be dialed from the panel, even when the lead has no row in the sheet.
 Incoming calls that arrive through CallGate webhooks raise a browser notification. Incoming calls
 are not written to a lead row automatically — the agent decides which row (if any) to log.
 
-## Recordings (saved on the agent's PC)
+## Talking and recording
 
-The softphone records the agent's **microphone** during connected calls and stores the audio in the
-browser (IndexedDB) on that agent's PC. Nothing is uploaded to the server.
-
-- **⚙ Settings → Recordings** lets each agent choose a **recordings folder** (Chrome/Edge only) and
-  turn automatic recording on or off.
-- With a folder chosen, each finished recording is also saved there as a `.wav` file (16-bit PCM, converted from the browser's recording).
-- The **recordings** button in the softphone lists, plays, downloads, and deletes this PC's recordings.
-
-> CallGate has no audio API, so the customer's side is **not** captured. Recordings contain only what
-> the agent's microphone heard.
+The call's audio stays on the phone. Use our **Call Gateway** app ([gateway-app/](gateway-app/README.md))
+on the phone instead of CallGate: it works the same way, and it also puts each call on speaker,
+records both sides, and uploads the recording to the PC server. The recording then plays from the
+row's **Call History** (expand the call → **Play recording**). Only people who can open that
+spreadsheet can play it.
 
 ## Shortcuts
 
@@ -68,7 +63,6 @@ browser (IndexedDB) on that agent's PC. Nothing is uploaded to the server.
 | What | Where |
 |---|---|
 | Agent's CallGate phone | Softphone → **⚙** (each agent) |
-| Recordings folder / auto-record | Softphone → **⚙ → Recordings** (each agent, this PC) |
 | Which columns the softphone reads and fills | Admin Panel → **Call Settings** (column mapping) |
 | Numbers that may never be dialed | Admin Panel → **Call Settings → Do Not Call** |
 | Agent / campaign performance, CSV export | Admin Panel → **Reports** |

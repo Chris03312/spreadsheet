@@ -43,10 +43,11 @@ function touchSpreadsheet(spreadsheetId, client = pool) {
   );
 }
 
-// Batch upsert of { row, col, value, formula } cells, 500 per statement.
+// Batch upsert of { row, col, value, formula } cells, 16,000 per statement.
 // skipBlank: true for imports (don't store empty cells); false for edits,
 // where an empty value means the user cleared the cell.
-async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skipBlank = true } = {}) {
+// history: true records each changed value in cell_history (edits, not imports).
+async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skipBlank = true, history = false } = {}) {
   // Postgres rejects an upsert that touches the same key twice, so keep the
   // last value per cell.
   const byKey = new Map();
@@ -61,53 +62,76 @@ async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skip
   }
   const list = [...byKey.values()];
 
-  const CHUNK = 500;
+  // 16,000 cells per statement (4 arrays = 64,000 parameters, under Postgres's
+  // 65,535), sent as four column arrays (unnest): far fewer round trips and
+  // parameters than one VALUES tuple per cell. A 100k × 10 import is now ~63
+  // statements instead of 200.
+  const CHUNK = 16000;
   for (let j = 0; j < list.length; j += CHUNK) {
-    const values = [];
-    const params = [];
-    for (const [row, col, value, formula] of list.slice(j, j + CHUNK)) {
-      const b = params.length;
-      params.push(spreadsheetId, sheetId, row, col, value, formula, userId);
-      values.push(`($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, NOW())`);
+    const part = list.slice(j, j + CHUNK);
+    // Edit history: read the values being replaced (same transaction).
+    let before = null;
+    if (history) {
+      const { rows } = await client.query(
+        `SELECT c.row_index, c.col_index, c.value
+         FROM cells c
+         JOIN unnest($3::int[], $4::int[]) AS k(r, c) ON c.row_index = k.r AND c.col_index = k.c
+         WHERE c.spreadsheet_id = $1 AND c.sheet_id = $2`,
+        [spreadsheetId, sheetId, part.map((c) => c[0]), part.map((c) => c[1])]
+      );
+      before = new Map(rows.map((r) => [`${r.row_index}:${r.col_index}`, r.value || '']));
     }
     await client.query(
       `INSERT INTO cells (spreadsheet_id, sheet_id, row_index, col_index, value, formula, updated_by, updated_at)
-       VALUES ${values.join(', ')}
+       SELECT $1, $2, x.r, x.c, x.v, x.f, $3, NOW()
+       FROM unnest($4::int[], $5::int[], $6::text[], $7::text[]) AS x(r, c, v, f)
        ON CONFLICT (spreadsheet_id, sheet_id, row_index, col_index)
        DO UPDATE SET value = EXCLUDED.value, formula = EXCLUDED.formula,
                      updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
-      params
+      [
+        spreadsheetId, sheetId, userId,
+        part.map((c) => c[0]), part.map((c) => c[1]), part.map((c) => c[2]), part.map((c) => c[3]),
+      ]
     );
+    if (history) {
+      const changed = part.filter(([row, col, value]) => (before.get(`${row}:${col}`) || '') !== value);
+      if (changed.length) {
+        await client.query(
+          `INSERT INTO cell_history (spreadsheet_id, sheet_id, row_index, col_index, old_value, new_value, user_id)
+           SELECT $1, $2, x.r, x.c, x.o, x.n, $3
+           FROM unnest($4::int[], $5::int[], $6::text[], $7::text[]) AS x(r, c, o, n)`,
+          [
+            spreadsheetId, sheetId, userId,
+            changed.map((c) => c[0]), changed.map((c) => c[1]),
+            changed.map(([row, col]) => before.get(`${row}:${col}`) || ''), changed.map((c) => c[2]),
+          ]
+        );
+      }
+    }
   }
   return list.length;
 }
 
 // ---- Row / column insert & delete ----------------------------------------
 
-// Tables that store a row or column position for a sheet.
+// Tables that store a column position for a sheet (rows use lib/rowOrder.js).
 // unique: has a UNIQUE constraint on the position, so shifting has to go
 // through negative numbers first to avoid colliding with itself.
 // onDelete: what happens to entries in deleted rows ('delete' or a SQL value).
-const ROW_TABLES = [
-  { table: 'cells', col: 'row_index', unique: true, onDelete: 'delete' },
-  { table: 'cell_styles', col: 'row_index', unique: true, onDelete: 'delete' },
-  { table: 'cell_comments', col: 'row_index', unique: false, onDelete: 'delete' },
-  { table: 'spreadsheet_layouts', col: 'index', unique: true, onDelete: 'delete', extra: "layout_type = 'row_height'" },
-  // Call history is kept but detached from the deleted row.
-  { table: 'call_logs', col: 'row_index', unique: false, onDelete: '-1' },
-  { table: 'scheduled_calls', col: 'row_index', unique: false, onDelete: 'NULL' },
-];
 const COL_TABLES = [
   { table: 'cells', col: 'col_index', unique: true, onDelete: 'delete' },
   { table: 'cell_styles', col: 'col_index', unique: true, onDelete: 'delete' },
   { table: 'cell_comments', col: 'col_index', unique: false, onDelete: 'delete' },
+  { table: 'cell_history', col: 'col_index', unique: false, onDelete: 'delete' },
   { table: 'spreadsheet_layouts', col: 'index', unique: true, onDelete: 'delete', extra: "layout_type = 'col_width'" },
 ];
 
-// Insert (count > 0) or delete (count < 0) rows/columns at `index`, shifting
-// everything after it. Must run inside a transaction on `client`.
+// Insert (count > 0) or delete (count < 0) columns at `index`, shifting
+// everything after it. Must run inside a transaction on `client`. (Rows don't
+// shift: they use the row order, lib/rowOrder.js.)
 async function shiftSheet(client, spreadsheetId, sheetId, axis, index, count) {
-  const tables = axis === 'row' ? ROW_TABLES : COL_TABLES;
+  if (axis !== 'col') throw new Error('shiftSheet only shifts columns; rows use lib/rowOrder.js');
+  const tables = COL_TABLES;
   // One structural change per sheet at a time.
   await client.query('SELECT pg_advisory_xact_lock($1)', [sheetId]);
 

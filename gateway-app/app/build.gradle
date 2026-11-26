@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.callcenter.gateway'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.callcenter.gateway'
+        // Android 7.0 and up.
+        minSdk 24
+        // Kept at 28 on purpose: newer targets add background-microphone and
+        // foreground-service rules that would stop call recording on a
+        // dedicated gateway phone. Android 14 still installs apps targeting 23+.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with the debug key so it can be sideloaded without a keystore.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

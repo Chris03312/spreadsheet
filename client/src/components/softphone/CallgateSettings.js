@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 
-// The agent's CallGate Android phone: address + login from the app's Settings -> Server.
+// The agent's gateway phone running our Call Gateway app (gateway-app/): address + login
+// shown on the app's screen. (The original CallGate app works too, without recording.)
 // The password is never sent back; leaving it blank keeps the saved one.
 // Saved url "http://192.168.1.50:8084" -> { ip: '192.168.1.50', port: '8084' }.
 function splitUrl(url) {
@@ -16,7 +17,7 @@ export default function CallgateSettings({ config, token, onSaved }) {
   const [ip, setIp] = useState(splitUrl(config.url).ip);
   const [port, setPort] = useState(splitUrl(config.url).port);
   const ipTrim = ip.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  const url = ipTrim ? `${ipTrim}:${port.trim() || '8084'}` : ''; // blank IP turns CallGate off
+  const url = ipTrim ? `${ipTrim}:${port.trim() || '8084'}` : ''; // blank IP removes the phone
   const portOk = /^\d{1,5}$/.test(port.trim() || '8084') && Number(port.trim() || 8084) >= 1 && Number(port.trim() || 8084) <= 65535;
   const [username, setUsername] = useState(config.username);
   const [password, setPassword] = useState('');
@@ -53,19 +54,28 @@ export default function CallgateSettings({ config, token, onSaved }) {
     if (data.url && data.webhook !== 'ok') {
       setMsg({ ok: false, text: `Saved, but hang-ups on the phone won't end the softphone call: ${data.webhook}` });
     } else {
-      setMsg({ ok: true, text: data.url ? 'Saved. Calls go out through your phone.' : 'CallGate turned off.' });
+      setMsg({ ok: true, text: data.url ? 'Saved. Calls go out through your phone and are recorded there.' : 'Phone removed.' });
     }
     onSaved(data);
   };
 
   const check = async () => {
     const data = await send('check', '/api/auth/me/callgate/check', 'POST');
-    if (data) setMsg({ ok: true, text: `Phone reachable at ${data.url} and the login works.` });
+    if (!data) return;
+    let recording = '';
+    if (data.recordingReady === true) recording = ' Recording is ready.';
+    else if (data.recordingReady === false) {
+      recording = ' Recording is NOT ready: open the Call Gateway app and finish its setup checklist.';
+    }
+    setMsg({ ok: data.recordingReady !== false, text: `Phone reachable at ${data.url} and the login works.${recording}` });
   };
 
   return (
     <form className="softphone-callgate" onSubmit={save}>
-      <div className="softphone-callgate-title">CallGate phone</div>
+      <div className="softphone-callgate-title">Gateway phone</div>
+      <p className="softphone-callgate-hint">
+        Open the <b>Call Gateway</b> app on your phone: its screen shows the address, username and password to enter here.
+      </p>
       <div className="softphone-callgate-row">
         <label className="softphone-callgate-ip">
           Device IP

@@ -8,6 +8,7 @@
  */
 
 const pool = require('./db/pool');
+const rowOrder = require('./lib/rowOrder');
 const { originateCall, isUserBusy } = require('./softphone');
 
 let timer = null;
@@ -38,7 +39,7 @@ async function tick() {
       if (claimed.rows.length === 0) continue;
       dialedThisTick.add(userId);
 
-      const s = claimed.rows[0];
+      const [s] = await rowOrder.withPositions(claimed.rows); // the row as shown (stored by row id)
       try {
         await originateCall(s.phone_number, {
           spreadsheetId: s.spreadsheet_id,

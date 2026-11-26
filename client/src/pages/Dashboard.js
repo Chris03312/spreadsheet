@@ -4,8 +4,9 @@ import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import UploadModal from '../components/dashboard/UploadModal';
-import CreateModal from '../components/dashboard/CreateModal';
-import { Upload, Plus, Trash2, Copy, Settings, FolderOpen } from 'lucide-react';
+import { startServerJob, onTaskDone } from '../lib/backgroundTasks';
+import { useConfirm } from '../components/ConfirmDialog';
+import { Upload, Plus, Trash2, Copy, Settings, FolderOpen, Search, Loader2 } from 'lucide-react';
 
 function EmptyState({ title, text }) {
   return (
@@ -33,10 +34,13 @@ export default function Dashboard() {
     }
   });
   const [loading, setLoading] = useState(spreadsheets.length === 0);
-  const [modal, setModal] = useState(null); // 'upload' | 'create'
+  const [modal, setModal] = useState(null); // 'upload'
+  const [creating, setCreating] = useState(false);
+  const confirm = useConfirm();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [activeTab, setActiveTab] = useState('campaign');
+  const [activeTab, setActiveTab] = useState('campaign'); // admin: a campaign name or 'own'
+  const [search, setSearch] = useState('');
 
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
 
@@ -57,111 +61,168 @@ export default function Dashboard() {
     }
   }, [spreadsheets, loading, cacheKey]);
 
-  const added = (sheet, message) => {
-    setSpreadsheets((prev) => [sheet, ...prev]);
+  // Imports and duplicates finish in the background: add the new spreadsheet.
+  useEffect(() => onTaskDone((result) => {
+    const sheet = result && result.spreadsheet;
+    if (sheet) setSpreadsheets((prev) => [sheet, ...prev.filter((s) => s.id !== sheet.id)]);
+  }), []);
+
+  const startedInBackground = (message) => {
     setModal(null);
     setError('');
     setSuccess(message);
   };
 
+  const createBlank = async () => {
+    if (creating) return;
+    setCreating(true);
+    setError('');
+    setSuccess('');
+    try {
+      const res = await fetch('/api/spreadsheets', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'Untitled' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not create a spreadsheet.');
+      setSpreadsheets((prev) => [data, ...prev.filter((s) => s.id !== data.id)]);
+      open(data); // straight into the new file
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const deleteSpreadsheet = async (e, id) => {
     e.stopPropagation();
-    if (!window.confirm('Delete this spreadsheet?')) return;
+    const sheet = spreadsheets.find((s) => s.id === id);
+    const ok = await confirm({
+      title: 'Move to trash?',
+      message: `“${sheet ? sheet.name : 'This spreadsheet'}” will be moved to Trash. You can restore it from the Trash page.`,
+      confirmLabel: 'Move to trash',
+      danger: true,
+    });
+    if (!ok) return;
     const res = await fetch(`/api/spreadsheets/${id}`, { method: 'DELETE', headers }).catch(() => null);
-    if (res && res.ok) setSpreadsheets((prev) => prev.filter((s) => s.id !== id));
-    else setError('Delete failed.');
+    if (res && res.ok) {
+      setSpreadsheets((prev) => prev.filter((s) => s.id !== id));
+      setSuccess(`Moved “${sheet ? sheet.name : 'spreadsheet'}” to Trash.`);
+    } else setError('Delete failed.');
   };
 
   const duplicateSpreadsheet = async (e, id) => {
     e.stopPropagation();
-    if (!window.confirm('Duplicate this spreadsheet (with all its tabs and data)?')) return;
-    try {
-      const res = await fetch(`/api/spreadsheets/${id}/duplicate`, { method: 'POST', headers });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Duplicate failed.');
-      added(data, `Duplicated as "${data.name}".`);
-    } catch (err) {
-      setError(err.message);
-    }
+    const original = spreadsheets.find((s) => s.id === id);
+    const ok = await confirm({
+      title: 'Duplicate spreadsheet?',
+      message: `“${original ? original.name : 'This spreadsheet'}” and all of its tabs and data will be copied.`,
+      confirmLabel: 'Duplicate',
+    });
+    if (!ok) return;
+    startServerJob({
+      label: `Duplicate "${original ? original.name : 'spreadsheet'}"`,
+      request: () => fetch(`/api/spreadsheets/${id}/duplicate`, { method: 'POST', headers }),
+      describe: ({ spreadsheet }) => `Duplicated as "${spreadsheet.name}".`,
+    });
+    startedInBackground('Duplicating in the background. You can keep working.');
   };
 
-  const renderCard = (sheet) => (
-    <div key={sheet.id} className="spreadsheet-card" onClick={() => navigate(`/spreadsheet/${sheet.id}`)}>
-      <div className="card-title-row">
-        <h3>{sheet.name}</h3>
-        {sheet.is_compiled && <span className="compiled-badge" title="Compiled from all user uploads">All Uploads</span>}
-      </div>
-      {sheet.campaign_name && <span className="campaign-badge" title="Campaign">{sheet.campaign_name}</span>}
-      <p>{sheet.description || 'No description'}</p>
-      <div className="spreadsheet-meta">
-        <span>By {sheet.created_by === user.id ? 'you' : sheet.creator_full_name || sheet.creator_name || 'Unknown'}</span>
-        <span>{new Date(sheet.updated_at).toLocaleDateString()}</span>
-      </div>
-      <div className="card-actions">
-        <button className="btn btn-sm btn-secondary" onClick={(e) => duplicateSpreadsheet(e, sheet.id)} title="Duplicate with all tabs and data">
-          <Copy size={13} /> Duplicate
+  // Ctrl/Cmd+click or middle-click opens it in a new browser tab.
+  const open = (sheet, e) => {
+    if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(`/spreadsheet/${sheet.id}`, '_blank', 'noopener');
+    else navigate(`/spreadsheet/${sheet.id}`);
+  };
+  const byName = (s) => !search.trim() || s.name.toLowerCase().includes(search.trim().toLowerCase());
+  const edited = (sheet) => new Date(sheet.updated_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const owner = (sheet) => (sheet.created_by === user.id ? 'you' : sheet.creator_full_name || sheet.creator_name || 'Unknown');
+  const campaignOf = (s) => s.campaign_name || 'No campaign';
+
+  const actions = (sheet) => (
+    <div className="file-actions">
+      <button className="btn btn-sm btn-secondary" onClick={(e) => duplicateSpreadsheet(e, sheet.id)} title="Duplicate with all tabs and data" aria-label={`Duplicate ${sheet.name}`}>
+        <Copy size={13} />
+      </button>
+      {(isAdmin || sheet.created_by === user.id) && (
+        <button className="btn btn-sm btn-danger" onClick={(e) => deleteSpreadsheet(e, sheet.id)} title="Delete" aria-label={`Delete ${sheet.name}`}>
+          <Trash2 size={13} />
         </button>
-        {(isAdmin || sheet.created_by === user.id) && (
-          <button className="btn btn-sm btn-danger" onClick={(e) => deleteSpreadsheet(e, sheet.id)}>
-            <Trash2 size={13} /> Delete
-          </button>
-        )}
-      </div>
+      )}
     </div>
   );
 
-  const grid = (list) => <div className="spreadsheet-grid">{list.map(renderCard)}</div>;
-
-  // Campaign files = spreadsheets admins made for campaigns; the other tab is
-  // agents' own files (for an agent: theirs; for an admin: every agent's).
+  // Campaign files = spreadsheets admins made for campaigns; "own" files are
+  // agents' (for an agent: theirs; for an admin: every agent's).
   const agentMade = (s) => s.creator_role === 'agent';
   const campaignSheets = spreadsheets.filter((s) => !agentMade(s));
   const agentSheets = spreadsheets.filter(agentMade);
-  const tab = (key, label, count) => (
-    <button className={`tab-btn${activeTab === key ? ' active' : ''}`} role="tab" aria-selected={activeTab === key} onClick={() => setActiveTab(key)}>
-      {label}
-      {count > 0 && <span className="tab-count">{count}</span>}
-    </button>
-  );
+  const campaigns = [...new Set(campaignSheets.map(campaignOf))].sort();
+  const inCampaign = (c) => campaignSheets.filter((s) => campaignOf(s) === c);
 
   let content;
   if (loading) {
     content = (
-      <div className="spreadsheet-grid">
-        {[1, 2, 3].map((i) => (
-          <div key={i} className="spreadsheet-card skeleton-card">
-            <div className="skeleton-line skeleton-title" />
-            <div className="skeleton-line skeleton-sub" />
-            <div className="skeleton-meta">
-              <div className="skeleton-line skeleton-meta-line" />
-              <div className="skeleton-line skeleton-meta-line short" />
-            </div>
-          </div>
-        ))}
+      <div className="file-list">
+        {[1, 2, 3].map((i) => <div key={i} className="spreadsheet-card skeleton-card"><div className="skeleton-line skeleton-title" /></div>)}
       </div>
     );
   } else {
+    // Campaigns on the left, the chosen list as a table (full file names wrap).
+    // Admins: every campaign plus all agents' own files; agents: their campaigns plus their own files.
     const ownLabel = isAdmin ? 'Agent files' : 'My files';
+    const view = activeTab === 'campaign' ? (campaigns[0] || 'own') : activeTab;
+    const list = (view === 'own' ? agentSheets : inCampaign(view)).filter(byName);
+    const side = (key, label, count) => (
+      <button key={key} className={`dash-side-link${view === key ? ' active' : ''}`} onClick={() => setActiveTab(key)} aria-current={view === key ? 'page' : undefined}>
+        <span>{label}</span><span className="dash-side-count">{count}</span>
+      </button>
+    );
+    let empty;
+    if (search) empty = { title: 'Nothing matches your search', text: 'Try another name.' };
+    else if (view === 'own') empty = isAdmin
+      ? { title: 'No agent files yet', text: 'Files agents create or upload for themselves appear here.' }
+      : { title: 'No files of your own yet', text: campaigns.length ? 'Create one with New Spreadsheet.' : "You're not in a campaign with files yet. Ask an admin to add you, or create a file of your own." };
+    else empty = { title: 'No files in this campaign yet', text: isAdmin ? 'Upload or create a spreadsheet to get started.' : 'Your admin has not added files here yet.' };
     content = (
-      <>
-        <div className="dashboard-tabs" role="tablist">
-          {tab('campaign', 'Campaign files', campaignSheets.length)}
-          {tab('own', ownLabel, agentSheets.length)}
+      <div className="dash-layout">
+          <nav className="dash-side" aria-label="Campaigns">
+            <div className="dash-side-title">Campaigns</div>
+            {campaigns.map((c) => side(c, c, inCampaign(c).length))}
+            {!campaigns.length && <div className="dash-side-empty">None yet</div>}
+            <div className="dash-side-sep" />
+            {side('own', ownLabel, agentSheets.length)}
+            <div className="dash-side-sep" />
+            <button className="dash-side-link" onClick={() => navigate('/trash')}>
+              <span>Trash</span>
+            </button>
+          </nav>
+          <div className="dash-main">
+            <h2 className="dash-list-title">{view === 'own' ? ownLabel : view}</h2>
+            {list.length ? (
+              <div className="admin-table-wrap">
+                <table className="file-table">
+                  <thead><tr><th>Name</th><th>Created by</th><th>Last edited</th><th aria-label="Actions" /></tr></thead>
+                  <tbody>
+                    {list.map((sheet) => (
+                      <tr key={sheet.id} onClick={(e) => open(sheet, e)} onAuxClick={(e) => { if (e.button === 1) open(sheet, e); }}>
+                        <td>
+                          <button className="file-name" onClick={(e) => { e.stopPropagation(); open(sheet, e); }}>{sheet.name}</button>
+                          {sheet.is_compiled && <span className="compiled-badge" title="Compiled from all user uploads">All Uploads</span>}
+                        </td>
+                        <td className="muted">{owner(sheet)}</td>
+                        <td className="muted">{edited(sheet)}</td>
+                        <td>{(isAdmin || sheet.created_by === user.id) && actions(sheet)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState title={empty.title} text={empty.text} />
+            )}
+          </div>
         </div>
-        {activeTab === 'campaign'
-          ? (campaignSheets.length
-            ? grid(campaignSheets)
-            : <EmptyState
-                title="No campaign files yet"
-                text={isAdmin ? 'Upload or create a spreadsheet for a campaign to get started.' : "You're not in a campaign with files yet. Ask an admin to add you."}
-              />)
-          : (agentSheets.length
-            ? grid(agentSheets)
-            : <EmptyState
-                title={isAdmin ? 'No agent files yet' : 'No files of your own yet'}
-                text={isAdmin ? "Files agents create or upload for themselves appear here." : 'Create or upload a file — only you (and admins) can see it.'}
-              />)}
-      </>
     );
   }
 
@@ -192,12 +253,18 @@ export default function Dashboard() {
                 : 'Work your campaign files, or keep private files of your own.'}
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button className="btn btn-secondary" onClick={() => setModal('upload')}>
-              <Upload size={15} /> Upload
-            </button>
-            <button className="btn btn-primary" onClick={() => setModal('create')}>
-              <Plus size={15} /> New Spreadsheet
+          <div className="dash-header-actions">
+            <label className="dash-search">
+              <Search size={15} aria-hidden="true" />
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search spreadsheets…" aria-label="Search spreadsheets" />
+            </label>
+            {isAdmin && (
+              <button className="btn btn-secondary" onClick={() => setModal('upload')}>
+                <Upload size={15} /> Upload
+              </button>
+            )}
+            <button className="btn btn-primary" onClick={createBlank} disabled={creating}>
+              {creating ? <Loader2 size={15} className="spin" /> : <Plus size={15} />} New Spreadsheet
             </button>
           </div>
         </div>
@@ -207,8 +274,7 @@ export default function Dashboard() {
         {content}
       </div>
 
-      {modal === 'upload' && <UploadModal isAdmin={isAdmin} headers={headers} onDone={added} onClose={() => setModal(null)} />}
-      {modal === 'create' && <CreateModal isAdmin={isAdmin} headers={headers} onCreated={added} onClose={() => setModal(null)} />}
+      {modal === 'upload' && <UploadModal isAdmin={isAdmin} headers={headers} onStarted={startedInBackground} onClose={() => setModal(null)} />}
     </div>
   );
 }

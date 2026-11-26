@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Save, Trash2, XCircle, Plus, Copy } from 'lucide-react';
+import { useConfirm } from '../ConfirmDialog';
 
 // Admin picks which column names become dropdowns and their options, either
 // for all campaigns (Universal) or for one campaign. A campaign's list for a
 // column replaces the universal list for that column in its spreadsheets.
 export default function DropdownsTab({ headers }) {
+  const confirm = useConfirm();
   const [campaigns, setCampaigns] = useState([]);
   const [scope, setScope] = useState(''); // '' = universal, else campaign id
   const [columns, setColumns] = useState([]); // this scope's [{ column_header, options }]
@@ -60,6 +62,16 @@ export default function DropdownsTab({ headers }) {
     }
   };
 
+  const removeColumn = async (col) => {
+    const ok = await confirm({
+      title: 'Remove dropdown column?',
+      message: `Remove “${col.column_header}” and its options from ${scopeName}?`,
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (ok) save(col.column_header, []);
+  };
+
   const addColumn = (header, options = []) => {
     if (!header) return;
     if (columns.some((c) => c.column_header.toLowerCase() === header.toLowerCase())) {
@@ -92,7 +104,7 @@ export default function DropdownsTab({ headers }) {
   return (
     <div className="admin-tab-body">
       <section className="admin-section">
-        <h2>Dropdown Options</h2>
+        <h2>Dropdowns</h2>
         <p className="page-subtitle">
           Any spreadsheet column whose header matches one of these names becomes a dropdown, and
           agents can only pick from its options. Universal options apply to every campaign; a
@@ -121,7 +133,7 @@ export default function DropdownsTab({ headers }) {
                     <button className="btn btn-sm btn-primary" onClick={() => save(col.column_header, col.options)}>
                       <Save size={13} /> Save
                     </button>
-                    <button className="btn btn-sm btn-danger" onClick={() => save(col.column_header, [])}>
+                    <button className="btn btn-sm btn-danger" onClick={() => removeColumn(col)}>
                       <Trash2 size={13} /> Remove
                     </button>
                   </div>

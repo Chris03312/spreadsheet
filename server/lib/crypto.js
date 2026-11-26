@@ -6,10 +6,15 @@ const crypto = require('crypto');
 
 const PREFIX = 'enc:v1:';
 
+// scrypt is deliberately slow (~30 ms) and runs on the main thread, so the key
+// is derived once and reused (it only changes with the secret, i.e. a restart).
+let cachedKey = null;
 function key() {
+  if (cachedKey) return cachedKey;
   const secret = process.env.CALLGATE_SECRET || process.env.JWT_SECRET;
   if (!secret) throw new Error('CALLGATE_SECRET or JWT_SECRET must be set to encrypt credentials.');
-  return crypto.scryptSync(secret, 'callgate-credentials-v1', 32);
+  cachedKey = crypto.scryptSync(secret, 'callgate-credentials-v1', 32);
+  return cachedKey;
 }
 
 function encryptSecret(plain) {

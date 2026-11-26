@@ -1,7 +1,6 @@
 /* ============================================
    MINIMALIST DESIGN SYSTEM
    ============================================ */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 
 :root {
   --bg: #f6f8fb;
@@ -14,12 +13,12 @@
   --text-secondary: #45556c;
   --text-muted: #8b98ab;
 
-  /* Professional indigo/blue accent */
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-soft: #eef2ff;
-  --accent-border: #c7d2fe;
-  --accent-text: #4338ca;
+  /* Spreadsheet green accent (matches the layout canvas) */
+  --accent: #1f6f43;
+  --accent-hover: #16532f;
+  --accent-soft: #e3f2e9;
+  --accent-border: #b7dcc6;
+  --accent-text: #16532f;
 
   --danger: #e11d48;
   --danger-hover: #be123c;
@@ -36,8 +35,8 @@
   --warning-soft: #fffbeb;
   --warning-border: #fde68a;
 
-  --radius: 8px;
-  --radius-lg: 12px;
+  --radius: 10px;
+  --radius-lg: 16px;
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 4px 10px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.05);
@@ -351,7 +350,7 @@ button {
 .btn-sm {
   padding: 7px 12px;
   font-size: 12px;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .btn-block {
@@ -549,7 +548,7 @@ button {
   padding: 8px 10px;
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   cursor: pointer;
   font-size: 13px;
   text-align: left;
@@ -665,3 +664,101 @@ button {
   border-color: var(--success-border);
 }
 
+
+/* ============================================
+   Background tasks (imports, duplicates) — bottom left, above the sheet
+   tabs, on every page; out of the way of the header buttons
+   ============================================ */
+.bg-tasks {
+  position: fixed;
+  bottom: 48px;
+  left: 16px;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none; /* only the cards themselves catch clicks */
+}
+.bg-tasks > * { pointer-events: auto; }
+.bg-tasks .bg-task { width: 100%; }
+
+.bg-tasks-hide,
+.bg-tasks-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+}
+.bg-tasks-pill { color: var(--accent); }
+.bg-tasks-hide:hover,
+.bg-tasks-pill:hover { color: var(--text); }
+
+.bg-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  animation: bgTaskIn 160ms ease-out;
+}
+
+.bg-task.done { border-left-color: var(--success); }
+.bg-task.failed { border-left-color: var(--danger); }
+
+.bg-task-icon { display: inline-flex; padding-top: 1px; color: var(--accent); flex-shrink: 0; }
+.bg-task.done .bg-task-icon { color: var(--success); }
+.bg-task.failed .bg-task-icon { color: var(--danger); }
+
+.bg-task-body { flex: 1; min-width: 0; }
+.bg-task-label { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-task-message { margin-top: 2px; color: var(--text-muted); line-height: 1.4; }
+
+.bg-task-open {
+  margin-top: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.bg-task-close {
+  display: inline-flex;
+  padding: 2px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bg-task-close:hover { color: var(--text); background: var(--surface-soft, #f1f5f9); }
+
+@keyframes bgTaskIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 600px) {
+  .bg-tasks { top: auto; bottom: 12px; left: 8px; right: 8px; width: auto; max-width: none; }
+}

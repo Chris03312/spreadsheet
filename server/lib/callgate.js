@@ -31,16 +31,18 @@ async function callgate(phone, method, body, path = '/calls') {
       signal: AbortSignal.timeout(10000),
     });
   } catch (err) {
-    throw new Error(`Cannot reach your CallGate phone at ${phone.url}. Is its server on (not "Offline")?`);
+    throw new Error(`Cannot reach your phone at ${phone.url}. Is the Call Gateway app open, and is the phone on the office Wi-Fi?`);
   }
   if (method === 'DELETE' && res.status === 404) return res; // no active call: already ended on the phone
-  if (res.status === 401) throw new Error('Your CallGate phone rejected the username/password.');
-  if (!res.ok) throw new Error(`Your CallGate phone answered with an error (HTTP ${res.status}).`);
+  if (res.status === 401) throw new Error('Your phone rejected the username/password. Use the ones shown in the Call Gateway app.');
+  if (!res.ok) throw new Error(`Your phone answered with an error (HTTP ${res.status}).`);
   return res;
 }
 
-// Base address the phones post call events to: CALLGATE_WEBHOOK_URL in .env. CallGate only
-// accepts https:// with a certificate Android trusts (not self-signed), e.g. a real domain.
+// Base address the phones post call events (and, with our Call Gateway app, recordings) to:
+// CALLGATE_WEBHOOK_URL in .env. Our app (gateway-app/) accepts plain http on the office
+// network, e.g. http://192.168.1.45:5000. The original CallGate app only accepts https://
+// with a certificate Android trusts (not self-signed).
 const webhookBase = (process.env.CALLGATE_WEBHOOK_URL || '').replace(/\/+$/, '');
 
 const CALL_EVENTS = ['call:ringing', 'call:started', 'call:ended'];
@@ -62,10 +64,10 @@ async function registerCallgateWebhooks(phone, hookToken, events = CALL_EVENTS) 
         signal: AbortSignal.timeout(10000),
       });
     } catch (err) {
-      return { event, ok: false, error: `Cannot reach your CallGate phone at ${phone.url}.` };
+      return { event, ok: false, error: `Cannot reach your phone at ${phone.url}.` };
     }
     if (res.ok) return { event, ok: true };
-    if (res.status === 401) return { event, ok: false, error: 'Your CallGate phone rejected the username/password.' };
+    if (res.status === 401) return { event, ok: false, error: 'Your phone rejected the username/password. Use the ones shown in the Call Gateway app.' };
     const data = await res.json().catch(() => ({}));
     return { event, ok: false, error: data.message || `HTTP ${res.status}` };
   }));
@@ -79,6 +81,16 @@ const registerCallgateWebhook = (phone, hookToken, event = 'call:ended') =>
   registerCallgateWebhooks(phone, hookToken, [event]);
 
 // Reachable + login accepted: listing webhooks needs auth and changes nothing on the phone.
-const checkCallgate = (phone) => callgate(phone, 'GET', null, '/webhooks');
+// Our Call Gateway app also reports whether it can record (GET /status); the
+// original CallGate app has no such endpoint, so recording is then unknown (null).
+async function checkCallgate(phone) {
+  await callgate(phone, 'GET', null, '/webhooks');
+  try {
+    const status = await (await callgate(phone, 'GET', null, '/status')).json();
+    return { gatewayApp: true, recordingReady: !!status.recordingReady, android: status.android || null };
+  } catch (err) {
+    return { gatewayApp: false, recordingReady: null, android: null };
+  }
+}
 
 module.exports = { getCallgate, callgate, checkCallgate, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };

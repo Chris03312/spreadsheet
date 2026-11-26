@@ -6,6 +6,7 @@ const pool = require('../db/pool');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { checkCallgate, registerCallgateWebhooks } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
+const { matchCampaigns } = require('../lib/campaignNames');
 
 const router = express.Router();
 const ROLES = ['admin', 'agent'];
@@ -17,9 +18,12 @@ const cleanFullName = (v) => (v === undefined ? undefined : String(v ?? '').trim
 const ACCESS_TTL = '8h';
 const REFRESH_DAYS = 30;
 
+// Account changes by an admin (role, name) apply at the user's next sign-in:
+// the role and name are fixed in the session at sign-in and carried through
+// refreshes (refresh_tokens.profile). See middleware/auth.js.
 function signToken(user) {
   return jwt.sign(
-    { id: user.id, username: user.username, role: user.role },
+    { id: user.id, username: user.username, role: user.role, full_name: user.full_name ?? null },
     process.env.JWT_SECRET,
     { expiresIn: ACCESS_TTL }
   );
@@ -27,18 +31,18 @@ function signToken(user) {
 
 const hashRefresh = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-async function issueRefreshToken(userId) {
+async function issueRefreshToken(user) {
   const token = crypto.randomBytes(32).toString('hex');
   await pool.query(
-    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-     VALUES ($1, $2, NOW() + ($3 || ' days')::interval)`,
-    [userId, hashRefresh(token), REFRESH_DAYS]
+    `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, profile)
+     VALUES ($1, $2, NOW() + ($3 || ' days')::interval, $4)`,
+    [user.id, hashRefresh(token), REFRESH_DAYS, JSON.stringify({ role: user.role, full_name: user.full_name ?? null })]
   );
   return token;
 }
 
 async function authPayload(user) {
-  return { user, token: signToken(user), refreshToken: await issueRefreshToken(user.id) };
+  return { user, token: signToken(user), refreshToken: await issueRefreshToken(user) };
 }
 
 // Simple in-memory login throttle. One server process is enough for this app;
@@ -98,30 +102,7 @@ function duplicateError(err, res) {
   return true;
 }
 
-// Self-registration: new accounts can only see spreadsheets an admin or owner
-// shares with them (plus their own uploads).
-router.post('/register', async (req, res) => {
-  try {
-    const { username, password } = req.body;
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password are required.' });
-    }
-    if (String(password).length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-    }
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const result = await pool.query(
-      `INSERT INTO users (username, full_name, email, password, role) VALUES ($1, $2, $3, $4, 'agent') RETURNING ${USER_FIELDS}`,
-      [String(username).trim(), cleanFullName(req.body.full_name) ?? null, optionalEmail(req.body.email), hashedPassword]
-    );
-    const user = result.rows[0];
-    res.status(201).json(await authPayload(user));
-  } catch (err) {
-    if (duplicateError(err, res)) return;
-    console.error('Register error:', err);
-    res.status(500).json({ error: 'Server error.' });
-  }
-});
+// No self-registration: only admins create accounts (Admin → Users).
 
 router.post('/login', async (req, res) => {
   try {
@@ -163,13 +144,14 @@ router.post('/refresh', async (req, res) => {
     const { rows } = await pool.query(
       `DELETE FROM refresh_tokens
        WHERE token_hash = $1 AND expires_at > NOW()
-       RETURNING user_id`,
+       RETURNING user_id, profile`,
       [hashRefresh(token)]
     );
     if (!rows.length) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     const result = await pool.query(`SELECT ${USER_FIELDS} FROM users WHERE id = $1`, [rows[0].user_id]);
     if (!result.rows.length) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
-    res.json(await authPayload(result.rows[0]));
+    // Keep the role and name this session signed in with (sessions from before this change have none).
+    res.json(await authPayload({ ...result.rows[0], ...(rows[0].profile || {}) }));
   } catch (err) {
     console.error('Refresh error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -193,7 +175,7 @@ router.post('/logout', async (req, res) => {
 router.get('/me', authenticate, async (req, res) => {
   try {
     const result = await pool.query(`SELECT ${USER_FIELDS} FROM users WHERE id = $1`, [req.user.id]);
-    res.json(result.rows[0]);
+    res.json({ ...result.rows[0], role: req.user.role, full_name: req.user.full_name }); // this session's role and name
   } catch (err) {
     res.status(500).json({ error: 'Server error.' });
   }
@@ -252,8 +234,8 @@ router.post('/me/callgate/check', authenticate, async (req, res) => {
       const { rows } = await pool.query('SELECT callgate_password FROM users WHERE id = $1', [req.user.id]);
       password = decryptSecret(rows[0] && rows[0].callgate_password);
     }
-    await checkCallgate({ url, user: String(req.body.username ?? '').trim(), password });
-    res.json({ ok: true, url });
+    const info = await checkCallgate({ url, user: String(req.body.username ?? '').trim(), password });
+    res.json({ ok: true, url, ...info });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
@@ -268,7 +250,8 @@ router.get('/users', admin, async (req, res) => {
     const result = await pool.query(
       `SELECT ${USER_FIELDS},
               ARRAY(SELECT c.name FROM campaign_agents ca JOIN campaigns c ON c.id = ca.campaign_id
-                    WHERE ca.user_id = users.id ORDER BY c.name) AS campaigns
+                    WHERE ca.user_id = users.id ORDER BY c.name) AS campaigns,
+              COALESCE(callgate_url, '') <> '' AS has_phone
        FROM users ORDER BY created_at DESC`
     );
     res.json(result.rows);
@@ -277,13 +260,23 @@ router.get('/users', admin, async (req, res) => {
   }
 });
 
-// Update a user's role and/or full name.
+// Update a user's role, full name and/or password (blank password = unchanged).
 router.put('/users/:userId', admin, async (req, res) => {
   try {
     const { role } = req.body;
     const fullName = cleanFullName(req.body.full_name);
+    const newPassword = req.body.password ? String(req.body.password) : '';
     if (role !== undefined && !ROLES.includes(role)) {
       return res.status(400).json({ error: 'Invalid role.' });
+    }
+    if (newPassword && newPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+    if (newPassword) {
+      const changed = await pool.query('UPDATE users SET password = $1 WHERE id = $2', [await bcrypt.hash(newPassword, 10), req.params.userId]);
+      if (!changed.rowCount) return res.status(404).json({ error: 'User not found.' });
+      // Signed-in sessions of that user end at their next token refresh.
+      await pool.query('DELETE FROM refresh_tokens WHERE user_id = $1', [req.params.userId]);
     }
     if (role !== undefined && Number(req.params.userId) === req.user.id && role !== 'admin') {
       return res.status(400).json({ error: 'You cannot remove your own admin role.' });
@@ -328,6 +321,87 @@ router.post('/admin/create-user', admin, async (req, res) => {
     if (duplicateError(err, res)) return;
     console.error('Admin create user error:', err);
     res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Bulk create from an import file. Body: { users: [{ username, full_name, role, password, campaigns }] }.
+// `campaigns` (optional) lists existing campaign names ("MPL, MEC"); the user is
+// added to each. Rows are checked like the single create form; an unknown
+// campaign name skips the row; existing usernames are skipped (never
+// overwritten). Returns { created: [user], skipped: [{ row, username, reason }] }.
+const IMPORT_MAX_USERS = 500;
+router.post('/admin/import-users', admin, async (req, res) => {
+  const list = Array.isArray(req.body && req.body.users) ? req.body.users : null;
+  if (!list || !list.length) return res.status(400).json({ error: 'The file has no users.' });
+  if (list.length > IMPORT_MAX_USERS) return res.status(400).json({ error: `Import at most ${IMPORT_MAX_USERS} users at a time.` });
+
+  let campaigns;
+  try {
+    campaigns = (await pool.query('SELECT id, name FROM campaigns')).rows;
+  } catch (err) {
+    console.error('Import users error:', err);
+    return res.status(500).json({ error: 'Server error while importing.' });
+  }
+  const skipped = [];
+  const valid = [];
+  const seen = new Set();
+  list.forEach((u, i) => {
+    const row = i + 2; // row 1 is the header
+    const username = String((u && u.username) ?? '').trim();
+    const fullName = cleanFullName(u && u.full_name) ?? null;
+    const role = String((u && u.role) || 'agent').trim().toLowerCase();
+    const password = String((u && u.password) ?? '');
+    const { ids: campaignIds, unknown } = matchCampaigns(u && u.campaigns, campaigns);
+    let reason = null;
+    if (!username) reason = 'Username is empty.';
+    else if (username.length > 100) reason = 'Username is too long.';
+    else if (seen.has(username.toLowerCase())) reason = 'Same username twice in the file.';
+    else if (!ROLES.includes(role)) reason = 'Role must be agent or admin.';
+    else if (password.length < 6) reason = 'Password must be at least 6 characters.';
+    else if (role === 'agent' && !fullName) reason = 'Agents need a full name.';
+    else if (unknown.length) reason = `No campaign named ${unknown.map((n) => `"${n}"`).join(', ')}.`;
+    if (reason) skipped.push({ row, username, reason });
+    else { seen.add(username.toLowerCase()); valid.push({ row, username, fullName, role, password, campaignIds }); }
+  });
+
+  try {
+    const { rows: existing } = await pool.query('SELECT lower(username) AS u FROM users WHERE lower(username) = ANY($1)', [valid.map((v) => v.username.toLowerCase())]);
+    const taken = new Set(existing.map((e) => e.u));
+    const created = [];
+    // shortcut: bcryptjs hashes one password at a time (~0.1s each, yields between rounds), so 500 users take about a minute.
+    for (const v of valid) {
+      if (taken.has(v.username.toLowerCase())) { skipped.push({ row: v.row, username: v.username, reason: 'Username already exists.' }); continue; }
+      const hashed = await bcrypt.hash(v.password, 10);
+      // The user and their campaigns are saved together, or not at all.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows } = await client.query(
+          `INSERT INTO users (username, full_name, password, role) VALUES ($1, $2, $3, $4)
+           ON CONFLICT DO NOTHING RETURNING ${USER_FIELDS}`,
+          [v.username, v.fullName, hashed, v.role]
+        );
+        if (rows[0] && v.campaignIds.length) {
+          await client.query(
+            'INSERT INTO campaign_agents (campaign_id, user_id) SELECT unnest($1::int[]), $2 ON CONFLICT DO NOTHING',
+            [v.campaignIds, rows[0].id]
+          );
+        }
+        await client.query('COMMIT');
+        if (rows[0]) created.push({ ...rows[0], campaigns: campaigns.filter((c) => v.campaignIds.includes(c.id)).map((c) => c.name) });
+        else skipped.push({ row: v.row, username: v.username, reason: 'Username already exists.' });
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+    skipped.sort((a, b) => a.row - b.row);
+    res.json({ created, skipped });
+  } catch (err) {
+    console.error('Import users error:', err);
+    res.status(500).json({ error: 'Server error while importing.' });
   }
 });
 

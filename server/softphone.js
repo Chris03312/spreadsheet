@@ -12,9 +12,11 @@
  */
 
 const pool = require('./db/pool');
+const rowOrder = require('./lib/rowOrder');
 const { getAccess } = require('./lib/access');
-const { normalizePhone, INVALID_PHONE } = require('./lib/phone');
+const { normalizePhone, dialableNumber } = require('./lib/phone');
 const { getCallgate, callgate, registerCallgateWebhooks } = require('./lib/callgate');
+const { linkRecordingToLog } = require('./lib/recordings');
 
 let io = null; // Socket.io server reference
 
@@ -30,10 +32,6 @@ function callRoom(userId) {
 function emitCall(userId, event, payload) {
   if (!io || !userId) return;
   io.to(callRoom(userId)).emit(event, payload);
-}
-
-function findActiveCallId(userId) {
-  return userId ? (activeByUser.has(userId) ? userId : null) : null;
 }
 
 function publicCall(state) {
@@ -68,9 +66,12 @@ async function originateCall(phoneNumber, meta) {
 async function callgateDial(phone, phoneNumber, meta) {
   const userId = meta.userId;
   if (!userId) throw new Error('You must be signed in to place calls.');
-  const number = normalizePhone(phoneNumber);
-  if (!number) throw new Error(INVALID_PHONE);
-  if (isUserBusy(userId)) throw new Error('You are already on a call. End it first.');
+  // Any number goes through; the carrier announces wrong ones (lib/phone.js).
+  const number = dialableNumber(phoneNumber);
+  if (!number) throw new Error('Enter a number to call.');
+  if (isUserBusy(userId) && !(await clearIfPhoneIdle(phone, userId))) {
+    throw new Error('You are already on a call. End it first.');
+  }
 
   const blocked = await pool.query('SELECT 1 FROM do_not_call WHERE phone = $1', [number]);
   if (blocked.rows.length) throw new Error('This number is on the do-not-call list.');
@@ -117,16 +118,37 @@ async function callgateDial(phone, phoneNumber, meta) {
   return callInfo;
 }
 
+// End Call always tells the agent's phone to hang up and always answers the
+// browser with call:ended, even when the server has no record of the call
+// (e.g. it restarted mid-call) — otherwise the softphone stays stuck "in call".
+// The server still thinks the agent is on a call (e.g. a "call ended" event was
+// lost). Asks the phone; if it is idle, closes the stale call so the new one can
+// go out. True when cleared. Phones without a status endpoint keep the block.
+async function clearIfPhoneIdle(phone, userId) {
+  try {
+    const status = await (await callgate(phone, 'GET', null, '/status')).json();
+    if (status.inCall) return false;
+    finishCallgate(userId, { hangupCause: 'normal' });
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
 async function hangupCall(channelId, userId) {
-  const id = findActiveCallId(userId);
-  if (!id) return;
-  const state = activeByUser.get(id);
-  const phone = state.callgate || await getCallgate(userId).catch(() => null);
-  // End the call here even if the phone can't be reached, so the agent isn't stuck "in call".
+  if (!userId) return;
+  const state = activeByUser.get(userId);
+  const phone = (state && state.callgate) || await getCallgate(userId).catch(() => null);
+  if (!state && !phone) return; // nothing to end and no phone to tell
   const failed = phone
     ? await callgate(phone, 'DELETE').then(() => null, (err) => err)
-    : new Error('Your CallGate phone is not set up.');
-  finishCallgate(userId, { hangupCause: 'normal' });
+    : new Error('Your phone is not set up.');
+  if (state) {
+    finishCallgate(userId, { hangupCause: 'normal' });
+  } else {
+    // Unknown call: no timing to report; the browser uses its own.
+    emitCall(userId, 'call:ended', { channelId: `callgate-${userId}`, endedAt: new Date().toISOString(), hangupCause: 'normal' });
+  }
   if (failed) throw new Error(`${failed.message} End the call on the phone.`);
 }
 
@@ -247,6 +269,9 @@ function registerCallSocketHandlers(socket) {
         socket.emit('call:error', { message: 'You have no access to this spreadsheet.' });
         return;
       }
+      // rowIndex is the position on screen; call_logs store the row id (lib/rowOrder.js).
+      const [logRid] = Number.isInteger(data.rowIndex) && data.rowIndex >= 0 && data.sheetId
+        ? await rowOrder.ridsForRead(data.sheetId, [data.rowIndex]) : [null];
       const result = await pool.query(
         `INSERT INTO call_logs
           (spreadsheet_id, sheet_id, row_index, user_id, direction, phone_number,
@@ -257,7 +282,7 @@ function registerCallSocketHandlers(socket) {
         [
           data.spreadsheetId,
           data.sheetId,
-          Number.isInteger(data.rowIndex) ? data.rowIndex : -1,
+          logRid ?? -1,
           userId,
           data.direction || 'outbound',
           data.phoneNumber || '',
@@ -270,6 +295,10 @@ function registerCallSocketHandlers(socket) {
           data.endedAt,
         ]
       );
+      // The gateway phone may have uploaded this call's recording already.
+      await linkRecordingToLog(result.rows[0].id).catch((err) => {
+        console.error('[Softphone] Recording link failed:', err.message);
+      });
       socket.emit('call:log-saved', result.rows[0]);
     } catch (err) {
       console.error('[Softphone] Failed to save call log:', err.message);

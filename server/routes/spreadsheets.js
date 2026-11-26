@@ -7,11 +7,13 @@
 //   agents – their own files (private) + admin spreadsheets in campaigns they're assigned to
 const express = require('express');
 const pool = require('../db/pool');
-const { requireSpreadsheetAccess } = require('../middleware/auth');
+const { requireSpreadsheetAccess, requireRole } = require('../middleware/auth');
 const { getAccess } = require('../lib/access');
-const { logActivity, upsertCells } = require('../lib/cells');
+const { logActivity } = require('../lib/cells');
+const { createWithSheets } = require('../lib/createSpreadsheet');
 const { getSetting } = require('../lib/settings');
-const { prepareImportSheets } = require('../lib/importClean');
+const { startJob, publicJob } = require('../lib/jobs');
+const { runImport } = require('../lib/importJob');
 
 const router = express.Router();
 const isAdmin = (user) => user.role === 'admin';
@@ -25,32 +27,16 @@ const WITH_NAMES = `SELECT s.*, u.username AS creator_name, u.full_name AS creat
 
 const byId = async (id) => (await pool.query(`${WITH_NAMES} WHERE s.id = $1`, [id])).rows[0];
 
-// Creates a spreadsheet with its sheets (tabs) and cells inside `client`'s transaction.
-async function createWithSheets(client, { name, description, createdBy, campaignId }, sheets) {
-  const sp = await client.query(
-    'INSERT INTO spreadsheets (name, description, created_by, campaign_id) VALUES ($1, $2, $3, $4) RETURNING id',
-    [name, description, createdBy, campaignId]
-  );
-  const spreadsheetId = sp.rows[0].id;
-  for (let i = 0; i < sheets.length; i++) {
-    const sheetName = String(sheets[i].name || '').trim().slice(0, 255) || `Sheet ${i + 1}`;
-    const s = await client.query(
-      'INSERT INTO sheets (spreadsheet_id, name, position) VALUES ($1, $2, $3) RETURNING id',
-      [spreadsheetId, sheetName, i]
-    );
-    await upsertCells(client, spreadsheetId, s.rows[0].id, Array.isArray(sheets[i].cells) ? sheets[i].cells : [], createdBy);
-  }
-  return spreadsheetId;
-}
-
 // Campaign for a new spreadsheet, from ?campaign_id= (uploads: body is
 // pre-serialized in the browser) or the body. Admins must pick one; agents may
-// leave it empty (a private file) or pick one of their own campaigns.
+// leave it empty (a private file) or pick one of their own campaigns. A blank
+// "Untitled" file made with New Spreadsheet is allowed without one (admins can
+// assign it to a campaign later in Admin → Spreadsheets).
 // Returns { ok, id } — on !ok a 400 has been sent.
-async function campaignFor(req, res) {
+async function campaignFor(req, res, { allowAdminWithoutCampaign = false } = {}) {
   const raw = req.query.campaign_id ?? req.body.campaign_id;
   if (raw === undefined || raw === null || raw === '') {
-    if (!isAdmin(req.user)) return { ok: true, id: null };
+    if (!isAdmin(req.user) || allowAdminWithoutCampaign) return { ok: true, id: null };
     res.status(400).json({ error: 'Choose a campaign for this spreadsheet.' });
     return { ok: false };
   }
@@ -67,20 +53,30 @@ async function campaignFor(req, res) {
   return { ok: true, id: rows[0].id };
 }
 
-// Runs `fn(client)` in a transaction and returns the new spreadsheet (with names).
-async function createInTransaction(res, label, fn, extra = {}) {
+// Runs `fn(client)` in a transaction; resolves with what it returns.
+async function inTransaction(fn) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const id = await fn(client);
+    const result = await fn(client);
     await client.query('COMMIT');
-    res.status(201).json({ ...(await byId(id)), ...extra });
+    return result;
   } catch (err) {
-    await client.query('ROLLBACK');
-    console.error(`${label} error:`, err);
-    res.status(500).json({ error: 'Server error.' });
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
   } finally {
     client.release();
+  }
+}
+
+// Runs `fn(client)` in a transaction and responds with the new spreadsheet (with names).
+async function createInTransaction(res, label, fn) {
+  try {
+    const id = await inTransaction(fn);
+    res.status(201).json(await byId(id));
+  } catch (err) {
+    console.error(`${label} error:`, err);
+    res.status(500).json({ error: 'Server error.' });
   }
 }
 
@@ -88,10 +84,10 @@ router.get('/', async (req, res) => {
   try {
     const result = await pool.query(
       `${WITH_NAMES}
-       WHERE $1
+       WHERE s.deleted_at IS NULL AND ($1
           OR s.created_by = $2
           OR ((s.created_by IS NULL OR u.role = 'admin')
-              AND EXISTS (SELECT 1 FROM campaign_agents ca WHERE ca.campaign_id = s.campaign_id AND ca.user_id = $2))
+              AND EXISTS (SELECT 1 FROM campaign_agents ca WHERE ca.campaign_id = s.campaign_id AND ca.user_id = $2)))
        ORDER BY s.updated_at DESC`,
       [isAdmin(req.user), req.user.id]
     );
@@ -106,7 +102,7 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 255);
   if (!name) return res.status(400).json({ error: 'Spreadsheet name is required.' });
-  const campaign = await campaignFor(req, res);
+  const campaign = await campaignFor(req, res, { allowAdminWithoutCampaign: true });
   if (!campaign.ok) return;
   createInTransaction(res, 'Create spreadsheet', async (client) => {
     const id = await createWithSheets(
@@ -119,39 +115,55 @@ router.post('/', async (req, res) => {
   });
 });
 
-// Upload an Excel/CSV file: every worksheet becomes a tab.
-router.post('/upload', async (req, res) => {
-  const { name, description, sheets } = req.body;
-  if (!name || !String(name).trim()) {
-    return res.status(400).json({ error: 'Spreadsheet name is required.' });
+// Upload an Excel/CSV file: every worksheet becomes a tab. The browser parses
+// the file and gzips the import JSON before sending it; express.raw inflates
+// it, and the limit below applies to the decompressed size. It is NOT parsed
+// here: a background job hands it to a worker thread (lib/importJob.js), so a
+// big import never stalls anyone else's editing. Responds 202 with the job; the
+// browser polls GET /api/jobs/:id. ?campaign_id= picks the campaign and
+// ?file= labels the job.
+// A 100k-row sheet is ~40 MB of JSON per 20 columns, so allow plenty of room
+// for the larger row cap the client now allows (500k rows).
+const UPLOAD_BODY_LIMIT = process.env.UPLOAD_BODY_LIMIT || '600mb';
+router.post('/upload', requireRole('admin'), express.raw({ type: () => true, limit: UPLOAD_BODY_LIMIT }), async (req, res) => {
+  try {
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ error: 'The file must contain at least one worksheet.' });
+    }
+    const campaign = await campaignFor(req, res);
+    if (!campaign.ok) return;
+    // Phone columns are normalized and checked for duplicates during import.
+    const callColumns = await getSetting('call_columns', {}).catch(() => ({}));
+    const phoneFragments = (callColumns.phone && callColumns.phone.length)
+      ? callColumns.phone
+      : ['phone', 'mobile', 'cell', 'number'];
+    const upload = req.body;
+    const fileName = String(req.query.file || 'spreadsheet').slice(0, 120);
+    const job = startJob(req.user.id, 'import', `Import "${fileName}"`, async () => {
+      const result = await runImport(upload, { userId: req.user.id, campaignId: campaign.id, phoneFragments });
+      return { spreadsheet: await byId(result.id), report: result.report, sheetCount: result.sheetCount };
+    });
+    res.status(202).json({ job: publicJob(job) });
+  } catch (err) {
+    console.error('Upload error:', err);
+    res.status(500).json({ error: 'Server error.' });
   }
-  if (!Array.isArray(sheets) || sheets.length === 0) {
-    return res.status(400).json({ error: 'The file must contain at least one worksheet.' });
-  }
-  const campaign = await campaignFor(req, res);
-  if (!campaign.ok) return;
-  const displayName = String(name).trim().slice(0, 255);
-  // Normalize phone columns, flag duplicates and keep every tab inside the
-  // grid's 10,000-row editing limit. The report rides back with the new file.
-  const callColumns = await getSetting('call_columns', {}).catch(() => ({}));
-  const phoneFragments = (callColumns.phone && callColumns.phone.length)
-    ? callColumns.phone
-    : ['phone', 'mobile', 'cell', 'number'];
-  const { sheets: preparedSheets, report } = prepareImportSheets(sheets, phoneFragments);
-  createInTransaction(res, 'Upload spreadsheet', async (client) => {
-    const id = await createWithSheets(
-      client,
-      {
-        name: displayName,
-        description: description ? String(description).slice(0, 1000) : '',
-        createdBy: req.user.id,
-        campaignId: campaign.id,
-      },
-      preparedSheets
+});
+
+// Spreadsheets in the Trash: admins see every one, agents see their own.
+router.get('/trash', async (req, res) => {
+  try {
+    const result = await pool.query(
+      `${WITH_NAMES}
+       WHERE s.deleted_at IS NOT NULL AND ($1 OR s.created_by = $2)
+       ORDER BY s.deleted_at DESC`,
+      [isAdmin(req.user), req.user.id]
     );
-    await logActivity(id, req.user.id, 'upload', `Uploaded "${displayName}"`, client);
-    return id;
-  }, { import_report: report });
+    res.json(result.rows);
+  } catch (err) {
+    console.error('Trash list error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
 });
 
 router.get('/:id', requireSpreadsheetAccess('view'), async (req, res) => {
@@ -213,11 +225,51 @@ router.put('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
   }
 });
 
+// Move to Trash (agents: only their own files; admins: any). Restore from
+// /trash instead of deleting data permanently.
 router.delete('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
   try {
-    await pool.query('DELETE FROM spreadsheets WHERE id = $1', [req.params.id]);
-    res.json({ message: 'Spreadsheet deleted.' });
+    if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
+      return res.status(403).json({ error: 'You can only move your own spreadsheets to Trash.' });
+    }
+    await pool.query('UPDATE spreadsheets SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1', [req.params.id]);
+    res.json({ message: 'Spreadsheet moved to Trash.' });
   } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Restore a spreadsheet from the Trash.
+router.post('/:id/restore', requireSpreadsheetAccess('manage'), async (req, res) => {
+  try {
+    if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
+      return res.status(403).json({ error: 'You can only restore your own spreadsheets.' });
+    }
+    const { rows } = await pool.query(
+      'UPDATE spreadsheets SET deleted_at = NULL, updated_at = NOW() WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id',
+      [req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'That spreadsheet is not in the Trash.' });
+    res.json(await byId(req.params.id));
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Delete a trashed spreadsheet permanently (agents: only their own).
+router.delete('/:id/permanent', requireSpreadsheetAccess('manage'), async (req, res) => {
+  try {
+    if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
+      return res.status(403).json({ error: 'You can only delete your own spreadsheets permanently.' });
+    }
+    const { rows } = await pool.query(
+      'DELETE FROM spreadsheets WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id',
+      [req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'That spreadsheet is not in the Trash.' });
+    res.json({ message: 'Spreadsheet deleted permanently.' });
+  } catch (err) {
+    console.error('Permanent delete error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });
@@ -237,9 +289,18 @@ router.get('/:id/my-access', async (req, res) => {
 
 // Duplicate into the caller's own file: all sheets, cells, styles and column
 // widths.
-router.post('/:id/duplicate', requireSpreadsheetAccess('view'), (req, res) => {
-  createInTransaction(res, 'Duplicate spreadsheet', async (client) => {
-    const orig = (await client.query('SELECT name, description, campaign_id FROM spreadsheets WHERE id = $1', [req.params.id])).rows[0];
+// Runs as a background job (a big spreadsheet takes a while to copy); responds
+// 202 with the job, the browser polls GET /api/jobs/:id.
+router.post('/:id/duplicate', requireSpreadsheetAccess('view'), async (req, res) => {
+  let orig;
+  try {
+    orig = (await pool.query('SELECT name, description, campaign_id FROM spreadsheets WHERE id = $1', [req.params.id])).rows[0];
+  } catch (err) {
+    console.error('Duplicate error:', err);
+    return res.status(500).json({ error: 'Server error.' });
+  }
+  const job = startJob(req.user.id, 'duplicate', `Duplicate "${orig.name}"`, async () => {
+    const id = await inTransaction(async (client) => {
     const copyName = `${orig.name} (copy)`.slice(0, 255);
     const sp = await client.query(
       'INSERT INTO spreadsheets (name, description, created_by, campaign_id) VALUES ($1, $2, $3, $4) RETURNING id',
@@ -263,10 +324,17 @@ router.post('/:id/duplicate', requireSpreadsheetAccess('view'), (req, res) => {
          FROM cells WHERE spreadsheet_id = $3 AND sheet_id = $4`,
         [...params, req.user.id]
       );
+      // Row order (lib/rowOrder.js): the copy keeps the same row ids and order.
+      await client.query('INSERT INTO sheet_rows (sheet_id, rid, ord) SELECT $1, rid, ord FROM sheet_rows WHERE sheet_id = $2', [ns.rows[0].id, sheet.id]);
       await client.query(
-        `INSERT INTO cell_styles (spreadsheet_id, sheet_id, row_index, col_index, bold, italic, color, background, highlighted, highlight_color)
-         SELECT $1, $2, row_index, col_index, bold, italic, color, background, highlighted, highlight_color
+        `INSERT INTO cell_styles (spreadsheet_id, sheet_id, row_index, col_index, bold, italic, color, background, highlighted, highlight_color, extra)
+         SELECT $1, $2, row_index, col_index, bold, italic, color, background, highlighted, highlight_color, extra
          FROM cell_styles WHERE spreadsheet_id = $3 AND sheet_id = $4`,
+        params
+      );
+      await client.query(
+        `INSERT INTO sheet_config (sheet_id, spreadsheet_id, config, updated_by, updated_at)
+         SELECT $2, $1, config, updated_by, NOW() FROM sheet_config WHERE spreadsheet_id = $3 AND sheet_id = $4`,
         params
       );
       await client.query(
@@ -278,10 +346,13 @@ router.post('/:id/duplicate', requireSpreadsheetAccess('view'), (req, res) => {
     }
     await logActivity(req.params.id, req.user.id, 'duplicate', `Duplicated as "${copyName}"`, client);
     return newId;
+    });
+    return { spreadsheet: await byId(id) };
   });
+  res.status(202).json({ job: publicJob(job) });
 });
 
-router.get('/:id/activity', requireSpreadsheetAccess('view'), async (req, res) => {
+router.get('/:id/activity', requireRole('admin'), requireSpreadsheetAccess('view'), async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT a.*, u.username

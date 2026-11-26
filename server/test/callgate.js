@@ -10,13 +10,19 @@ require.cache[require.resolve('../db/pool')] = {
 };
 
 const seen = [];
+let phoneInCall = false; // what the fake phone reports on GET /status
 const srv = http.createServer((req, res) => {
   let b = '';
   req.on('data', (c) => { b += c; });
   req.on('end', () => {
+    const authed = req.headers.authorization === 'Basic ' + Buffer.from('u:p').toString('base64');
+    if (req.url === '/api/v1/status') {
+      res.statusCode = authed ? 200 : 401;
+      return res.end(JSON.stringify({ inCall: phoneInCall, recordingReady: true }));
+    }
     seen.push([req.method, req.url, req.headers.authorization, b]);
-    res.statusCode = req.headers.authorization === 'Basic ' + Buffer.from('u:p').toString('base64')
-      ? (req.method === 'DELETE' ? 204 : 200) : 401;
+    if (authed && req.url === '/api/v1/calls') phoneInCall = req.method === 'POST';
+    res.statusCode = authed ? (req.method === 'DELETE' ? 204 : 200) : 401;
     res.end(req.method === 'GET' ? '[]' : '');
   });
 });
@@ -35,7 +41,7 @@ srv.listen(18084, async () => {
   assert.deepStrictEqual(seen[0], ['POST', '/api/v1/calls', 'Basic ' + Buffer.from('u:p').toString('base64'), '{"call":{"phoneNumber":"09171234567"}}']);
   assert.ok(softphone.isUserBusy(1));
   assert.ok(!softphone.isUserBusy(2), 'each agent has their own phone');
-  await assert.rejects(softphone.originateCall('09171234567', { userId: 1 }), /already on a call/);
+  await assert.rejects(softphone.originateCall('09171234567', { userId: 1 }), /already on a call/, 'phone really on a call: blocked');
   await assert.rejects(softphone.originateCall('09171234567', { userId: 2 }), /Set up your phone/, 'no phone: refused');
 
   await softphone.hangupCall(null, 2); // another agent's line: nothing to do
@@ -44,6 +50,11 @@ srv.listen(18084, async () => {
   assert.strictEqual(seen[1][0], 'DELETE');
   assert.ok(!softphone.isUserBusy(1));
 
+  // Server lost the call (restarted mid-call): End Call still hangs up the phone.
+  seen.length = 0;
+  await softphone.hangupCall(null, 1);
+  assert.deepStrictEqual(seen.map((s) => s[0]), ['DELETE'], 'End Call with no known call still tells the phone');
+
   // Hung up on the phone (either side): its call:ended webhook ends the softphone call.
   await softphone.originateCall('09171234567', { userId: 1 });
   softphone.endCallgateCall(2);
@@ -51,6 +62,22 @@ srv.listen(18084, async () => {
   softphone.endCallgateCall(1);
   assert.ok(!softphone.isUserBusy(1), 'call:ended webhook ended the call');
   softphone.endCallgateCall(1); // a late webhook after End Call is harmless
+
+  // A lost "call ended" leaves a stale call on the server; the phone is idle,
+  // so the next dial clears it and goes out instead of "already on a call".
+  await softphone.originateCall('09171234567', { userId: 1 });
+  phoneInCall = false; // the call ended on the phone, but its event never arrived
+  seen.length = 0;
+  await softphone.originateCall('09181112222', { userId: 1 });
+  assert.strictEqual(seen.filter((s) => s[0] === 'POST' && s[1] === '/api/v1/calls').length, 1, 'stale call cleared, new call placed');
+  await softphone.hangupCall(null, 1);
+
+  // Any number is passed to the carrier (it announces wrong numbers itself).
+  seen.length = 0;
+  await softphone.originateCall('+1 (555) 123-4567', { userId: 1 });
+  assert.ok(seen.some((s) => s[1] === '/api/v1/calls' && s[3] === '{"call":{"phoneNumber":"+15551234567"}}'), 'non-PH number dialed as typed');
+  await softphone.hangupCall(null, 1);
+  await assert.rejects(softphone.originateCall('abc', { userId: 1 }), /Enter a number/, 'nothing dialable');
 
   console.log('ok');
   srv.closeAllConnections();

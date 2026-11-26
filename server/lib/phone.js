@@ -15,4 +15,17 @@ function normalizePhone(raw) {
 
 const INVALID_PHONE = 'Enter a mobile number starting with 09 (11 digits) or +639.';
 
-module.exports = { normalizePhone, INVALID_PHONE };
+// What the softphone dials: a recognised PH mobile in its 09XXXXXXXXX form,
+// otherwise the number as typed (digits, a leading +, * and #). Nothing is
+// refused here: the carrier announces wrong numbers to the agent itself.
+// '' only when there is nothing dialable at all.
+function dialableNumber(raw) {
+  const normalized = normalizePhone(raw);
+  if (normalized) return normalized;
+  const s = String(raw ?? '').trim();
+  const digits = s.replace(/[^0-9*#]/g, '');
+  if (!digits) return '';
+  return (s.startsWith('+') ? '+' : '') + digits.slice(0, 20);
+}
+
+module.exports = { normalizePhone, dialableNumber, INVALID_PHONE };

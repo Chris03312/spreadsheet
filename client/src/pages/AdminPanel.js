@@ -4,6 +4,7 @@ import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import AgentReports from '../components/AgentReports';
+import ExtractReport from '../components/ExtractReport';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
 import UsersTab from '../components/admin/UsersTab';
 import SpreadsheetsTab from '../components/admin/SpreadsheetsTab';
@@ -13,18 +14,22 @@ import ActivityTab from '../components/admin/ActivityTab';
 import LiveFloor from '../components/admin/LiveFloor';
 import DoNotCallSettings from '../components/admin/DoNotCallSettings';
 import { connectSocket } from '../lib/socket';
-import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3 } from 'lucide-react';
+import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3, ShieldOff } from 'lucide-react';
 
+// Left menu, in groups.
 const TABS = [
-  { key: 'users', label: 'Users', icon: Users },
-  { key: 'campaigns', label: 'Campaigns', icon: Megaphone },
-  { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet },
-  { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks },
-  { key: 'calls', label: 'Call Settings', icon: Server },
-  { key: 'live', label: 'Live Floor', icon: Radio },
-  { key: 'reports', label: 'Reports', icon: BarChart3 },
-  { key: 'activity', label: 'Activity', icon: Activity },
+  { key: 'users', label: 'Users', icon: Users, group: 'People' },
+  { key: 'campaigns', label: 'Campaigns', icon: Megaphone, group: 'People' },
+  { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet, group: 'Data' },
+  { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks, group: 'Data' },
+  { key: 'calls', label: 'Call Settings', icon: Server, group: 'Calling' },
+  { key: 'dnc', label: 'Do Not Call', icon: ShieldOff, group: 'Calling' },
+  { key: 'live', label: 'Live Floor', icon: Radio, group: 'Calling' },
+  { key: 'reports', label: 'Reports', icon: BarChart3, group: 'Insights' },
+  { key: 'activity', label: 'Activity', icon: Activity, group: 'Insights' },
 ];
+const GROUPS = [...new Set(TABS.map((t) => t.group))];
+const TAB_KEY = 'admin-tab';
 
 // Someone counts as "actively editing" for this long after their last change.
 const ACTIVE_MS = 2 * 60 * 1000;
@@ -38,7 +43,14 @@ export default function AdminPanel() {
   const [campaigns, setCampaigns] = useState([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [activeTab, setActiveTab] = useState('users');
+  const [activeTab, setActiveTabState] = useState(() => {
+    try { return sessionStorage.getItem(TAB_KEY) || 'users'; } catch (e) { return 'users'; }
+  });
+  const setActiveTab = (key) => {
+    setActiveTabState(key);
+    try { sessionStorage.setItem(TAB_KEY, key); } catch (e) { /* storage off */ }
+  };
+  const [reportView, setReportView] = useState('calls'); // Reports: 'calls' | 'extract'
   const [liveActivity, setLiveActivity] = useState([]); // newest first, max 50
   const [, setTick] = useState(0); // re-evaluates "actively editing" over time
 
@@ -112,15 +124,12 @@ export default function AdminPanel() {
       .filter((a) => a.spreadsheetId === spreadsheetId && new Date(a.timestamp).getTime() > since)
       .map((a) => a.user))];
   };
-  const activeCount = spreadsheets.filter((s) => activeEditors(s.id).length > 0).length;
-  const openSheet = (id) => navigate(`/spreadsheet/${id}`);
+  // Ctrl/Cmd+click or middle-click opens it in a new browser tab.
+  const openSheet = (id, e) => {
+    if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(`/spreadsheet/${id}`, '_blank', 'noopener');
+    else navigate(`/spreadsheet/${id}`);
+  };
   const messages = { setError, setSuccess };
-
-  const stats = [
-    ['users', Users, users.length, 'Users'],
-    ['sheets', FileSpreadsheet, spreadsheets.length, 'Spreadsheets'],
-    ['live', Activity, activeCount, 'Actively Edited'],
-  ];
 
   return (
     <div>
@@ -138,44 +147,28 @@ export default function AdminPanel() {
       </nav>
 
       <div className="admin-panel">
-        <div className="admin-page-header">
-          <div>
-            <h1>Admin Panel</h1>
-            <p className="page-subtitle">Manage users, spreadsheets, and call settings.</p>
-          </div>
-          <button className="btn btn-secondary" onClick={() => navigate('/')}>
-            <LayoutDashboard size={15} /> Back to Dashboard
-          </button>
-        </div>
+        <div className="admin-layout">
+          <nav className="admin-nav" aria-label="Admin sections">
+            {GROUPS.map((g) => (
+              <div key={g} className="admin-nav-group">
+                <div className="admin-nav-title">{g}</div>
+                {TABS.filter((t) => t.group === g).map((t) => (
+                  <button
+                    key={t.key}
+                    className={`admin-nav-link${activeTab === t.key ? ' active' : ''}`}
+                    aria-current={activeTab === t.key ? 'page' : undefined}
+                    onClick={() => setActiveTab(t.key)}
+                  >
+                    <t.icon size={15} /> {t.label}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
 
+          <main className="admin-main">
         {error && <div className="error-msg">{error}</div>}
         {success && <div className="success-msg">{success}</div>}
-
-        <div className="admin-stats">
-          {stats.map(([cls, Icon, value, label]) => (
-            <div key={cls} className="admin-stat">
-              <span className={`admin-stat-icon ${cls}`}><Icon size={18} /></span>
-              <div className="admin-stat-body">
-                <span className="admin-stat-value">{value}</span>
-                <span className="admin-stat-label">{label}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="admin-tabs" role="tablist">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              role="tab"
-              aria-selected={activeTab === t.key}
-              className={`admin-tab${activeTab === t.key ? ' active' : ''}`}
-              onClick={() => setActiveTab(t.key)}
-            >
-              <t.icon size={15} /> {t.label}
-            </button>
-          ))}
-        </div>
 
         {activeTab === 'users' && (
           <UsersTab
@@ -208,25 +201,35 @@ export default function AdminPanel() {
         {activeTab === 'dropdowns' && <DropdownsTab headers={headers} />}
         {activeTab === 'calls' && (
           <div className="admin-tab-body">
-            <section className="admin-section">
-              <h2>Call Settings</h2>
-              <p className="page-subtitle">Choose which spreadsheet columns the softphone reads and fills. Agents connect their own CallGate phone in the softphone's settings.</p>
-              <CallColumnsSettings headers={headers} />
-              <DoNotCallSettings headers={headers} />
-            </section>
+            <CallColumnsSettings headers={headers} />
+          </div>
+        )}
+        {activeTab === 'dnc' && (
+          <div className="admin-tab-body">
+            <DoNotCallSettings headers={headers} />
           </div>
         )}
         {activeTab === 'live' && <LiveFloor headers={headers} />}
         {activeTab === 'reports' && (
           <div className="admin-tab-body">
             <section className="admin-section">
-              <h2>Call Reports</h2>
-              <p className="page-subtitle">Answer rates, talk time and campaign activity from saved call logs.</p>
-              <AgentReports headers={headers} />
+              <h2>Reports</h2>
+              <div className="dashboard-tabs" role="tablist">
+                <button className={`tab-btn${reportView === 'calls' ? ' active' : ''}`} role="tab" aria-selected={reportView === 'calls'} onClick={() => setReportView('calls')}>Call reports</button>
+                <button className={`tab-btn${reportView === 'extract' ? ' active' : ''}`} role="tab" aria-selected={reportView === 'extract'} onClick={() => setReportView('extract')}>Extract to Excel</button>
+              </div>
+              {reportView === 'calls' ? (
+                <>
+                  <p className="page-subtitle">Answer rates, talk time and campaign activity from saved call logs.</p>
+                  <AgentReports headers={headers} />
+                </>
+              ) : <ExtractReport headers={headers} />}
             </section>
           </div>
         )}
-        {activeTab === 'activity' && <ActivityTab entries={liveActivity} spreadsheets={spreadsheets} onOpen={openSheet} />}
+        {activeTab === 'activity' && <ActivityTab entries={liveActivity} spreadsheets={spreadsheets} users={users} headers={headers} onOpen={openSheet} />}
+          </main>
+        </div>
       </div>
 
     </div>

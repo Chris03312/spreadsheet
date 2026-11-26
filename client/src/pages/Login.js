@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import { User, Lock, LogIn, Loader2 } from 'lucide-react';
@@ -63,9 +63,7 @@ export default function Login() {
           </button>
         </form>
 
-        <div className="auth-link">
-          Don't have an account? <Link to="/register" state={addAccount ? { addAccount: true } : null}>Register</Link>
-        </div>
+        <div className="auth-link">No account? Ask an admin to create one for you.</div>
       </div>
     </div>
   );

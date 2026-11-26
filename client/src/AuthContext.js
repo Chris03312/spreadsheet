@@ -247,24 +247,6 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
-  const register = async (username, password) => {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-
-    const stored = { ...loadSessions(), [data.user.username]: { token: data.token, refreshToken: data.refreshToken, role: data.user.role } };
-    saveSessions(stored);
-    setSessions(stored);
-    setUser(data.user);
-    setToken(data.token);
-    setActive(data.user.username);
-    return data.user;
-  };
-
   // Refresh the access token shortly before it expires, so a long shift in one
   // tab doesn't suddenly hit 401s.
   useEffect(() => {
@@ -339,7 +321,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, sessions: sessionList, login, register, logout, switchSession }}
+      value={{ user, token, loading, sessions: sessionList, login, logout, switchSession }}
     >
       {children}
     </AuthContext.Provider>

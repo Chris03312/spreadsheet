@@ -65,46 +65,34 @@ export default function LiveFloor({ headers }) {
       ) : agents.length === 0 ? (
         <div className="goip-updated">No agent accounts yet.</div>
       ) : (
-        <table className="analytics-table live-table">
-          <thead>
-            <tr>
-              <th>Agent</th>
-              <th>Status</th>
-              <th>Current call</th>
-              <th>Calls today</th>
-              <th>Completed</th>
-              <th>Talk today</th>
-              <th>Last call</th>
-            </tr>
-          </thead>
-          <tbody>
-            {agents.map((a) => {
-              const st = STATUS[a.status] || STATUS.idle;
-              const call = a.active_call;
-              return (
-                <tr key={a.user_id} className={a.status !== 'idle' ? 'is-active' : ''}>
-                  <td>
-                    <span className="live-agent-name">{a.full_name || a.username}</span>
-                    {a.full_name && <span className="live-agent-user">@{a.username}</span>}
-                  </td>
-                  <td><span className={`live-status ${st.cls}`}><span className="live-status-dot" />{st.label}</span></td>
-                  <td>
-                    {call ? (
-                      <span className="live-call">
-                        {call.direction === 'inbound' ? <PhoneIncoming size={12} /> : <PhoneOutgoing size={12} />}
-                        {call.phoneNumber || 'Unknown'} · {formatDuration(call.seconds)}
-                      </span>
-                    ) : '—'}
-                  </td>
-                  <td>{a.calls_today || 0}</td>
-                  <td>{a.completed_today || 0}</td>
-                  <td>{formatDuration(a.talk_time_today || 0)}</td>
-                  <td>{a.last_call ? new Date(a.last_call).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="live-tiles">
+          {agents.map((a) => {
+            const st = STATUS[a.status] || STATUS.idle;
+            const call = a.active_call;
+            const rate = a.calls_today ? `${Math.round(((a.completed_today || 0) / a.calls_today) * 100)}%` : '—';
+            return (
+              <article key={a.user_id} className={`live-tile ${st.cls}`}>
+                <div className="live-tile-head">
+                  <strong>{a.full_name || a.username}</strong>
+                  <span className={`live-status ${st.cls}`}><span className="live-status-dot" />{st.label}</span>
+                </div>
+                <div className="live-tile-detail">
+                  {call ? (
+                    <span className="live-call">
+                      {call.direction === 'inbound' ? <PhoneIncoming size={12} /> : <PhoneOutgoing size={12} />}
+                      {formatDuration(call.seconds)} · {call.phoneNumber || 'Unknown'}
+                    </span>
+                  ) : a.last_call ? `Last call ${new Date(a.last_call).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'No calls today'}
+                </div>
+                <div className="live-tile-stats">
+                  <span>{a.calls_today || 0} calls</span>
+                  <span>{formatDuration(a.talk_time_today || 0)} talk</span>
+                  <span>{rate} answered</span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       )}
     </div>
   );

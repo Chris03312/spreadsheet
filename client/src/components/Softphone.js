@@ -1,31 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Phone, PhoneOff, Clock, User, ChevronDown, ChevronLeft, MessageSquare,
-  Minimize2, Maximize2, History, Settings, Mic,
+  Phone, PhoneOff, Clock, User, ChevronLeft,
+  Minimize2, Maximize2, History, Settings,
 } from 'lucide-react';
 import useDraggablePanel from '../hooks/useDraggablePanel';
 import Dialpad from './softphone/Dialpad';
 import CallgateSettings from './softphone/CallgateSettings';
-import RecordingsSettings from './softphone/RecordingsSettings';
-import RecordingsPanel from './softphone/RecordingsPanel';
 import CallHistory from './CallHistory';
 import { formatDuration, clockTime } from '../lib/format';
-import {
-  autoRecordEnabled, startMicRecording, saveRecording, getRecordingsFolder,
-} from '../lib/recordings';
 
 const STATUS_LABEL = { idle: 'Ready', incoming: 'Incoming', ringing: 'Dialing…', answered: 'In Call', error: 'Error' };
 const STATUS_COLOR = { idle: 'var(--text-muted)', incoming: 'var(--warning)', ringing: 'var(--warning)', answered: 'var(--success)', error: 'var(--danger)' };
 const NO_PHONE = { url: '', username: '', hasPassword: false };
 
 /**
- * Softphone panel. Calls go out through the agent's own CallGate Android phone
+ * Softphone panel. Calls go out through the agent's own gateway phone (Call Gateway app)
  * (set under ⚙): the server tells that phone to dial, and the agent talks on it.
  * Call progress (ringing / answered / ended) comes back over the socket.
- *
- * Recordings are kept on the agent's PC (see lib/recordings.js) — never on the
- * app server.
+ * The call's audio stays on the phone; the PC neither carries nor records it.
  *
  * Props:
  *   socket, spreadsheetId, sheetId, token
@@ -41,42 +34,73 @@ const NO_PHONE = { url: '', username: '', hasPassword: false };
  *
  * Call history for the selected row slides out of the panel (History button).
  */
+// Several tabs get the same incoming call; the first to claim it logs it.
+// shortcut: two tabs ending the same call within the same instant could both log; use a server-side unique key if that shows up.
+function claimInboundLog(startedAt) {
+  const key = `call-logged:${startedAt}`;
+  try {
+    if (localStorage.getItem(key)) return false;
+    localStorage.setItem(key, '1');
+    setTimeout(() => localStorage.removeItem(key), 60000);
+  } catch {
+    // No storage: log here rather than lose the call.
+  }
+  return true;
+}
+
 export default function Softphone({
   socket, spreadsheetId, sheetId, token,
   selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, callColumns = {},
   onSaveTimeToCell, onCallEnded,
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [minimized, setMinimized] = useState(false);
-  const [view, setView] = useState('dial'); // dial | settings | recordings
+  // Bumped when a call log is saved (and again once its recording has had
+  // time to upload), so an open call log refreshes itself.
+  const [logsVersion, setLogsVersion] = useState(0);
+  useEffect(() => {
+    if (!socket) return undefined;
+    const timers = [];
+    const onSaved = () => {
+      setLogsVersion((v) => v + 1);
+      timers.push(setTimeout(() => setLogsVersion((v) => v + 1), 8000));
+    };
+    socket.on('call:log-saved', onSaved);
+    return () => {
+      socket.off('call:log-saved', onSaved);
+      timers.forEach(clearTimeout);
+    };
+  }, [socket]);
+  const [minimized, setMinimized] = useState(true); // docked in the toolbar until expanded
+  const [view, setView] = useState('dial'); // dial | settings
   const [status, setStatus] = useState('idle'); // idle | ringing | answered | error
   const [phoneNumber, setPhoneNumber] = useState('');
   const [remoteParty, setRemoteParty] = useState('');
   const [talkDuration, setTalkDuration] = useState(0);
   const [errorText, setErrorText] = useState('');
   const [flash, setFlash] = useState('');
-  const [notes, setNotes] = useState('');
-  const [showNotes, setShowNotes] = useState(false);
-  const [callState, setCallState] = useState('completed');
-  // The agent's CallGate phone ({ url, username, hasPassword }); null while loading.
+  // The agent's gateway phone ({ url, username, hasPassword }); null while loading.
   const [callgate, setCallgate] = useState(null);
   const phoneReady = !!(callgate && callgate.url);
 
   // Facts about the current/last call, read by socket handlers. `row` is the
   // grid row the call belongs to — captured at dial so auto-filled times land
   // on that row even if the agent clicks elsewhere mid-call.
+  // `mine`: this browser tab placed the call. Call events reach every tab the
+  // agent has open, so only the dialing tab writes times into its row and saves
+  // the log; other tabs just show the call.
   const call = useRef({});
   const timerRef = useRef(null);
-  const recorderRef = useRef(null);
   const onCallEndedRef = useRef(onCallEnded);
   onCallEndedRef.current = onCallEnded;
   const handledDialRef = useRef(null);
+  const hangupTimerRef = useRef(null);
+  const endCallRef = useRef(null); // the call:ended handler, for ending locally
 
   const { panelRef, position, dragging, onDragStart } = useDraggablePanel('softphone-position', 300, 80);
 
   useEffect(() => () => {
     clearInterval(timerRef.current);
-    if (recorderRef.current) recorderRef.current.cancel();
+    clearTimeout(hangupTimerRef.current);
   }, []);
   useEffect(() => { if (phoneNumberProp) setPhoneNumber(phoneNumberProp); }, [phoneNumberProp]);
   useEffect(() => { if (prefillNumber && status === 'idle') setPhoneNumber(prefillNumber); }, [prefillNumber, status]);
@@ -88,7 +112,6 @@ export default function Softphone({
       .catch(() => NO_PHONE)
       .then((cfg) => {
         setCallgate(cfg);
-        if (!cfg.url) setView('settings'); // first time: ask for the phone
       });
   }, [token]);
 
@@ -103,7 +126,7 @@ export default function Softphone({
   // Writes `value` into every column of the call's row whose header matches
   // one of the admin's fragments for `field` (e.g. 'endTime').
   const fillColumn = (field, value) => {
-    if (call.current.direction === 'inbound' || call.current.row === null) return;
+    if (!call.current.mine || call.current.row === null) return; // another tab's call, or inbound
     const row = call.current.row ?? selectedRow;
     const fragments = callColumns[field] || [];
     if (!onSaveTimeToCell || row === null || row === undefined || !headerByColRef.current) return;
@@ -144,55 +167,38 @@ export default function Softphone({
       call.current.answeredAt = data.answeredAt;
       startTimer(setTalkDuration);
       fillRef.current('talkStartTime', clockTime(new Date(data.answeredAt || Date.now())));
-      if (autoRecordEnabled()) {
-        startMicRecording()
-          .then((recorder) => { recorderRef.current = recorder; })
-          .catch(() => setFlash('Recording failed: allow the microphone in your browser.'));
-      }
     };
     const onEnded = (data) => {
       clearInterval(timerRef.current);
-      const talk = data.talkDuration || 0;
+      clearTimeout(hangupTimerRef.current);
+      // The server may not know the call's timing (e.g. it restarted mid-call).
+      const talk = data.talkDuration ?? (call.current.answeredAt
+        ? Math.max(0, Math.round((new Date(data.endedAt) - new Date(call.current.answeredAt)) / 1000))
+        : 0);
       const direction = data.direction || call.current.direction || 'outbound';
       const row = call.current.row ?? selectedRow;
+      const mine = !!call.current.mine;
       Object.assign(call.current, { endedAt: data.endedAt, talkDuration: talk, direction });
       setTalkDuration(talk);
-      setCallState(talk > 0 ? 'completed' : 'no_answer');
+      // Every call is logged once: by the tab that dialed it; an incoming call
+      // (no dialing tab) by whichever open tab claims it first.
+      if (mine || (direction === 'inbound' && claimInboundLog(call.current.startedAt || data.endedAt))) {
+        insertLogRef.current(talk > 0 ? 'completed' : 'no_answer');
+      }
       fillRef.current('endTime', clockTime(new Date(data.endedAt)));
       fillRef.current('outcome', talk > 0 ? 'Completed' : 'No Answer');
       setStatus('idle');
-      if (direction === 'outbound' && row !== null && row !== undefined && onCallEndedRef.current) {
+      if (mine && direction === 'outbound' && row !== null && row !== undefined && onCallEndedRef.current) {
         onCallEndedRef.current({ row, direction, talkDuration: talk });
       }
-
-      const recorder = recorderRef.current;
-      recorderRef.current = null;
-      if (recorder) {
-        recorder.stop().then(async (blob) => {
-          if (!blob || !blob.size) return;
-          const { folderError } = await saveRecording({
-            blob,
-            number: call.current.number || data.phoneNumber,
-            startedAt: call.current.answeredAt || call.current.startedAt,
-            duration: talk || Math.round((Date.now() - new Date(call.current.answeredAt || Date.now())) / 1000),
-          });
-          const folder = await getRecordingsFolder().catch(() => null);
-          setFlash(folderError
-            ? `Recording saved in the browser (folder: ${folderError})`
-            : folder ? `Recording saved to "${folder.name}"` : 'Recording saved on this PC');
-          setTimeout(() => setFlash(''), 4000);
-        }).catch(() => {});
-      }
+      call.current = {}; // the next call's events must not look like this tab's
     };
     const onError = (data) => {
-      if (recorderRef.current) {
-        recorderRef.current.cancel();
-        recorderRef.current = null;
-      }
       setStatus('error');
       setErrorText((data && data.message) || 'Call failed');
       setTimeout(() => { setStatus('idle'); setErrorText(''); }, 5000);
     };
+    endCallRef.current = onEnded;
     const handlers = { 'call:incoming': onIncoming, 'call:ringing': onRinging, 'call:answered': onAnswered, 'call:ended': onEnded, 'call:error': onError };
     Object.entries(handlers).forEach(([e, fn]) => socket.on(e, fn));
     return () => Object.entries(handlers).forEach(([e, fn]) => socket.off(e, fn));
@@ -203,14 +209,25 @@ export default function Softphone({
   const dial = (rawNumber = phoneNumber, row = selectedRow) => {
     const number = String(rawNumber || '').trim();
     if (!number || !phoneReady || status !== 'idle') return;
-    call.current = { number, row, direction: 'outbound', startedAt: new Date().toISOString() };
+    call.current = { number, row, spreadsheetId, sheetId, direction: 'outbound', startedAt: new Date().toISOString(), mine: true };
     setRemoteParty(number);
     setPhoneNumber(number);
     emit('call:dial', { phoneNumber: number, spreadsheetId, sheetId, rowIndex: row });
     fillColumn('dialingTime', clockTime());
   };
   const handleDial = () => dial();
-  const handleHangup = () => emit('call:hangup', {});
+  // If the server never answers (connection lost), end the call here after 8s
+  // so the softphone isn't stuck "in call".
+  const handleHangup = () => {
+    emit('call:hangup', {});
+    clearTimeout(hangupTimerRef.current);
+    hangupTimerRef.current = setTimeout(() => {
+      if (!endCallRef.current) return;
+      endCallRef.current({ endedAt: new Date().toISOString() });
+      setFlash('No answer from the server. If the call is still going, end it on your phone.');
+      setTimeout(() => setFlash(''), 6000);
+    }, 8000);
+  };
   const dialRef = useRef(dial);
   dialRef.current = dial;
 
@@ -223,7 +240,7 @@ export default function Softphone({
   }, [dialRequest, phoneReady, status]); // eslint-disable-line
 
   // Enter dials while the softphone is open and ready — also from the spreadsheet
-  // (selecting a row fills the number). Typing in a cell, a form field or the notes keeps Enter.
+  // (selecting a row fills the number). Typing in a cell or a form field keeps Enter.
   const canDial = !minimized && view === 'dial' && status === 'idle' && !!phoneNumber.trim() && phoneReady;
   useEffect(() => {
     if (!canDial) return undefined;
@@ -242,27 +259,26 @@ export default function Softphone({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [canDial, panelRef]);
 
-  const handleSaveLog = () => {
+  // Saves the call log. Runs on its own when every call ends.
+  const insertLog = (state) => {
     const c = call.current;
-    if (c.startedAt) {
-      emit('call:save-log', {
-        spreadsheetId,
-        sheetId,
-        rowIndex: c.row ?? -1,
-        direction: c.direction || 'outbound',
-        phoneNumber: c.number || remoteParty || phoneNumber,
-        callState,
-        ringDuration: 0,
-        talkDuration: c.talkDuration ?? talkDuration,
-        notes,
-        startedAt: c.startedAt,
-        answeredAt: c.answeredAt || null,
-        endedAt: c.endedAt || new Date().toISOString(),
-      });
-    }
-    setNotes('');
-    setShowNotes(false);
+    if (!c.startedAt) return;
+    emit('call:save-log', {
+      spreadsheetId: c.spreadsheetId ?? spreadsheetId,
+      sheetId: c.sheetId ?? sheetId,
+      rowIndex: c.row ?? -1,
+      direction: c.direction || 'outbound',
+      phoneNumber: c.number || remoteParty || phoneNumber,
+      callState: state,
+      ringDuration: 0,
+      talkDuration: c.talkDuration ?? talkDuration,
+      startedAt: c.startedAt,
+      answeredAt: c.answeredAt || null,
+      endedAt: c.endedAt || new Date().toISOString(),
+    });
   };
+  const insertLogRef = useRef(insertLog);
+  insertLogRef.current = insertLog;
 
   const inCall = status === 'incoming' || status === 'ringing' || status === 'answered';
   const label = STATUS_LABEL[status];
@@ -290,26 +306,27 @@ export default function Softphone({
     <div
       ref={panelRef}
       className={`softphone-panel${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}${historyOpen && !minimized ? ' with-drawer' : ''}`}
-      style={{ left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}
+      style={{ /* wider with the history drawer open: keep it on screen */
+        left: historyOpen && !minimized ? Math.max(4, Math.min(position.x, window.innerWidth - 624)) : position.x,
+        top: position.y,
+        right: 'auto',
+        bottom: 'auto',
+      }}
     >
       {/* Header (drag handle) */}
       <div className="softphone-header" onMouseDown={onDragStart} style={{ cursor: dragging ? 'grabbing' : 'grab' }}>
         <div className="softphone-title">
           <span className="softphone-title-icon"><Phone size={14} /></span>
-          <span>Softphone</span>
+          <span className="softphone-title-text">Softphone</span>
           <span className={`softphone-header-status ${status}`}>{label}</span>
         </div>
         <div className="softphone-header-actions">
-          {inCall && (
-            <button className="softphone-end-call-header-btn" onClick={handleHangup} title="End Call"><PhoneOff size={13} /></button>
-          )}
-          {selectedRow !== null && selectedRow !== undefined && !minimized && (
-            <button className={`softphone-icon-btn${historyOpen ? ' active' : ''}`} onClick={() => setHistoryOpen((v) => !v)} title="Call history for the selected row"><History size={13} /></button>
+          {!minimized && (
+            <button className={`softphone-icon-btn${historyOpen ? ' active' : ''}`} onClick={() => setHistoryOpen((v) => !v)} title="Call log"><History size={13} /></button>
           )}
           {!minimized && (
             <>
-              <button className={`softphone-icon-btn${view === 'recordings' ? ' active' : ''}`} onClick={() => toggleView('recordings')} title="Recordings saved on this PC"><Mic size={13} /></button>
-              <button className={`softphone-icon-btn${view === 'settings' ? ' active' : ''}`} onClick={() => toggleView('settings')} title="Phone & recording settings"><Settings size={13} /></button>
+              <button className={`softphone-icon-btn${view === 'settings' ? ' active' : ''}`} onClick={() => toggleView('settings')} title="Phone settings"><Settings size={13} /></button>
             </>
           )}
           <button className="softphone-icon-btn" onClick={() => setMinimized(!minimized)} title={minimized ? 'Expand' : 'Minimize'}>
@@ -322,23 +339,22 @@ export default function Softphone({
         <div className="softphone-view">
           <button className="softphone-view-back" onClick={() => setView('dial')}><ChevronLeft size={14} /> Back to dialer</button>
           {view === 'settings' && callgate && (
-            <>
-              <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
-              <div className="softphone-settings-sep" />
-              <RecordingsSettings />
-            </>
+            <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
           )}
-          {view === 'recordings' && <RecordingsPanel />}
         </div>
       )}
 
-      {!minimized && view === 'dial' && (
+      {/* No phone yet: a centered prompt instead of the dialpad. */}
+      {!minimized && view === 'dial' && callgate && !phoneReady && (
+        <div className="softphone-setup-empty">
+          <span className="softphone-setup-empty-icon"><Phone size={22} /></span>
+          <p>No phone set up yet.</p>
+          <button className="btn btn-primary" onClick={() => setView('settings')}>Set up phone</button>
+        </div>
+      )}
+
+      {!minimized && view === 'dial' && phoneReady && (
         <>
-          {callgate && !phoneReady && (
-            <div className="softphone-sms-msg error">
-              No phone set up. <button className="btn btn-sm btn-secondary" onClick={() => setView('settings')}>Set up phone</button>
-            </div>
-          )}
           {errorText && <div className="softphone-sms-msg error">{errorText}</div>}
           {flash && <div className="softphone-sms-msg">{flash}</div>}
 
@@ -363,16 +379,18 @@ export default function Softphone({
             </div>
           )}
 
-          <div className="softphone-dial-row">
-            <input
-              type="tel"
-              className="softphone-input"
-              value={phoneNumber}
-              onChange={(e) => setPhoneNumber(e.target.value)}
-              placeholder="Enter number…"
-              disabled={status !== 'idle'}
-            />
-          </div>
+          {!inCall && (
+            <div className="softphone-dial-row">
+              <input
+                type="tel"
+                className="softphone-input"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                placeholder="Enter number…"
+                disabled={status !== 'idle'}
+              />
+            </div>
+          )}
 
           {status === 'idle' && (
             <Dialpad onKey={(k) => setPhoneNumber((p) => p + k)} onClear={() => setPhoneNumber('')} canClear={!!phoneNumber} />
@@ -391,36 +409,6 @@ export default function Softphone({
             )}
           </div>
 
-          {(status === 'answered' || (status === 'idle' && call.current.startedAt)) && (
-            <div className="softphone-notes-section">
-              <button className="softphone-notes-toggle" onClick={() => setShowNotes(!showNotes)}>
-                <MessageSquare size={12} />
-                {showNotes ? 'Hide Notes' : 'Add Notes'}
-                <ChevronDown size={12} style={{ transform: showNotes ? 'rotate(180deg)' : 'none' }} />
-              </button>
-              {showNotes && (
-                <div className="softphone-notes-form">
-                  <textarea
-                    className="softphone-notes-textarea"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Call notes…"
-                    rows={3}
-                  />
-                  <div className="softphone-notes-actions">
-                    <select className="softphone-call-state-select" value={callState} onChange={(e) => setCallState(e.target.value)}>
-                      <option value="completed">Completed</option>
-                      <option value="no_answer">No Answer</option>
-                      <option value="busy">Busy</option>
-                      <option value="voicemail">Voicemail</option>
-                      <option value="failed">Failed</option>
-                    </select>
-                    <button className="softphone-btn-save" onClick={handleSaveLog}>Save</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </>
       )}
 
@@ -432,6 +420,7 @@ export default function Softphone({
             sheetId={sheetId}
             rowIndex={selectedRow}
             token={token}
+            refreshKey={logsVersion}
             onClose={() => setHistoryOpen(false)}
             onCallback={(number) => {
               setHistoryOpen(false);

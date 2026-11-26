@@ -1,9 +1,46 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Phone, PhoneIncoming, PhoneOutgoing, Clock, Trash2,
-  Edit3, Check, X, MessageSquare, AlertCircle, ChevronDown
+  Edit3, Check, X, MessageSquare, ChevronDown, PlayCircle, Mic
 } from 'lucide-react';
 import { formatDuration, formatTime } from '../lib/format';
+import { useConfirm } from './ConfirmDialog';
+
+// Plays a call recording made by the agent's gateway phone. The file is
+// loaded with the login token (an <audio src> can't send it) when clicked.
+function RecordingPlayer({ name, token }) {
+  const [url, setUrl] = useState(null);
+  const [state, setState] = useState('idle'); // idle | loading | error
+
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+
+  const load = async () => {
+    setState('loading');
+    try {
+      const res = await fetch(`/api/recordings/${encodeURIComponent(name)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error();
+      setUrl(URL.createObjectURL(await res.blob()));
+      setState('idle');
+    } catch {
+      setState('error');
+    }
+  };
+
+  return (
+    <div className="call-history-recording">
+      {url ? (
+        <audio controls autoPlay src={url} />
+      ) : (
+        <button className="call-history-action-btn" onClick={load} disabled={state === 'loading'}>
+          <PlayCircle size={12} /> {state === 'loading' ? 'Loading…' : 'Play recording'}
+        </button>
+      )}
+      {state === 'error' && <span className="call-history-recording-error">Recording could not be loaded.</span>}
+    </div>
+  );
+}
 
 /**
  * CallHistory – shows all past calls for a specific row in the spreadsheet.
@@ -23,7 +60,13 @@ export default function CallHistory({
   token,
   onClose,
   onCallback,
+  refreshKey,
 }) {
+  // 'row': the selected row's calls; 'all': every call on this spreadsheet.
+  const confirm = useConfirm();
+  const hasRow = rowIndex !== null && rowIndex !== undefined;
+  const [scope, setScope] = useState(hasRow ? 'row' : 'all');
+  const showRow = scope === 'row' && hasRow;
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -38,14 +81,12 @@ export default function CallHistory({
   };
 
   const fetchLogs = useCallback(async () => {
-    if (!spreadsheetId || rowIndex === null || rowIndex === undefined) return;
+    if (!spreadsheetId) return;
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(
-        `/api/spreadsheets/${spreadsheetId}/call-logs?sheet_id=${sheetId}&row_index=${rowIndex}`,
-        { headers }
-      );
+      const query = showRow ? `?sheet_id=${sheetId}&row_index=${rowIndex}` : '';
+      const res = await fetch(`/api/spreadsheets/${spreadsheetId}/call-logs${query}`, { headers });
       if (!res.ok) throw new Error('Failed to load');
       const data = await res.json();
       setLogs(Array.isArray(data) ? data : []);
@@ -54,14 +95,20 @@ export default function CallHistory({
     } finally {
       setLoading(false);
     }
-  }, [spreadsheetId, sheetId, rowIndex, token]);
+  }, [spreadsheetId, sheetId, rowIndex, token, showRow, refreshKey]);
 
   useEffect(() => {
     fetchLogs();
   }, [fetchLogs]);
 
   const handleDelete = async (logId) => {
-    if (!window.confirm('Delete this call log entry?')) return;
+    const ok = await confirm({
+      title: 'Delete call log entry?',
+      message: 'This call log entry will be removed permanently.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       const res = await fetch(
         `/api/spreadsheets/${spreadsheetId}/call-logs/${logId}`,
@@ -123,21 +170,27 @@ export default function CallHistory({
     failed: 'Failed',
   };
 
-  if (rowIndex === null || rowIndex === undefined) {
-    return (
-      <div className="call-history-empty">
-        <AlertCircle size={16} />
-        <span>Select a row to view call history</span>
-      </div>
-    );
-  }
-
   return (
     <div className="call-history-panel">
       <div className="call-history-header">
         <div className="call-history-title">
           <Clock size={14} />
-          <span>Call History — Row {rowIndex + 1}</span>
+          <span>{showRow ? `Call log — Row ${rowIndex + 1}` : 'Call log — all calls'}</span>
+        </div>
+        <div className="call-history-scope" role="tablist">
+          <button
+            role="tab"
+            aria-selected={showRow}
+            className={showRow ? 'active' : ''}
+            onClick={() => setScope('row')}
+            disabled={!hasRow}
+            title={hasRow ? '' : 'Select a row in the sheet first'}
+          >
+            This row
+          </button>
+          <button role="tab" aria-selected={!showRow} className={!showRow ? 'active' : ''} onClick={() => setScope('all')}>
+            All calls
+          </button>
         </div>
         <button className="call-history-close" onClick={onClose} title="Close">
           <X size={14} />
@@ -153,7 +206,7 @@ export default function CallHistory({
       ) : logs.length === 0 ? (
         <div className="call-history-empty">
           <Phone size={16} />
-          <span>No call history for this row</span>
+          <span>{showRow ? 'No calls for this row yet' : 'No calls on this spreadsheet yet'}</span>
         </div>
       ) : (
         <div className="call-history-list">
@@ -181,9 +234,14 @@ export default function CallHistory({
                   <div className="call-history-item-info">
                     <span className="call-history-item-number">
                       {log.phone_number || 'Unknown'}
+                      {log.recording_url && (
+                        <Mic size={11} className="call-history-has-recording" aria-label="Recorded" />
+                      )}
                     </span>
                     <span className="call-history-item-time">
                       {formatTime(log.started_at, true)}
+                      {!showRow && log.row_index >= 0 && ` · Row ${log.row_index + 1}`}
+                      {!showRow && log.username && ` · ${log.username}`}
                     </span>
                   </div>
                   <span
@@ -231,6 +289,8 @@ export default function CallHistory({
                         </span>
                       </div>
                     </div>
+
+                    {log.recording_url && <RecordingPlayer name={log.recording_url} token={token} />}
 
                     {/* Notes */}
                     {isEditing ? (

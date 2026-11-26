@@ -32,8 +32,12 @@ const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:3000').split
 
 app.use(compression());
 app.use(cors({ origin: allowedOrigins }));
-// Spreadsheet imports send every cell as JSON (100k rows ≈ 40MB).
-app.use(express.json({ limit: '100mb' }));
+// JSON bodies are parsed on the main thread, which also answers everyone's
+// edits, so they are kept small. The one big body, a spreadsheet upload
+// (100k rows ≈ 40 MB), is skipped here and parsed in a worker thread instead
+// (routes/spreadsheets.js → lib/importJob.js).
+const jsonBody = express.json({ limit: '10mb' });
+app.use((req, res, next) => (req.path === '/api/spreadsheets/upload' ? next() : jsonBody(req, res, next)));
 
 const io = createSocketServer(server, allowedOrigins);
 // Routes broadcast live updates through req.app.get('io').
@@ -57,6 +61,8 @@ app.use(
 app.use('/api/scheduled-calls', require('./routes/scheduled-calls'));
 app.use('/api/settings', authenticate, require('./routes/settings'));
 app.use('/api/dnc', authenticate, requireRole('admin'), require('./routes/dnc'));
+app.use('/api/recordings', authenticate, require('./routes/recordings'));
+app.use('/api/jobs', authenticate, require('./routes/jobs'));
 app.use('/api/campaigns', authenticate, require('./routes/campaigns'));
 app.use('/api/reports', authenticate, requireRole('admin'), require('./routes/reports'));
 
@@ -93,3 +99,17 @@ server.listen(PORT, () => {
   startScheduler();
   startMonitor();
 });
+
+// Gateway phones can't trust a self-signed HTTPS certificate, so with HTTPS on,
+// GATEWAY_HTTP_PORT opens a plain-HTTP port that serves only the phones'
+// call-event and recording endpoints (each guarded by its secret token).
+// Point CALLGATE_WEBHOOK_URL at it, e.g. http://192.168.3.36:8085.
+const GATEWAY_HTTP_PORT = Number(process.env.GATEWAY_HTTP_PORT) || 0;
+if (GATEWAY_HTTP_PORT) {
+  const gateway = express();
+  gateway.use(express.json({ limit: '1mb' }));
+  gateway.use('/api/callgate', require('./routes/callgate-webhook'));
+  http.createServer(gateway).listen(GATEWAY_HTTP_PORT, () => {
+    console.log(`Gateway phones: http port ${GATEWAY_HTTP_PORT} (call events and recordings only)`);
+  });
+}
