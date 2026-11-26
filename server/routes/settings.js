@@ -5,11 +5,14 @@ const { requireRole } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
-const FIELDS = ['phone', 'dialingTime', 'talkStartTime', 'endTime', 'outcome', 'timeShortcut'];
+const FIELDS = ['phone', 'dialingTime', 'talkStartTime', 'endTime', 'outcome', 'timeShortcut', 'wrapUp'];
+// wrapUp: the end-of-call form, exact column names in the order they are asked.
+const DEFAULT_WRAP_UP = ['call disposition', 'call result', 'action', 'vibe remarks', 'party', 'remarks', 'ptp date', 'ptp amount'];
 
 router.get('/call-columns', async (req, res) => {
   try {
-    res.json(await getSetting('call_columns', {}));
+    const saved = await getSetting('call_columns', {});
+    res.json({ ...saved, wrapUp: Array.isArray(saved.wrapUp) ? saved.wrapUp : DEFAULT_WRAP_UP });
   } catch (err) {
     console.error('Load call columns error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -23,7 +26,12 @@ router.put('/call-columns', requireRole('admin'), async (req, res) => {
     const clean = {};
     for (const f of FIELDS) {
       const list = Array.isArray(req.body[f]) ? req.body[f] : [];
-      clean[f] = [...new Set(list.map((v) => String(v).replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase()).filter(Boolean))];
+      // wrapUp holds exact column names (kept as typed); the rest are matched
+      // as lowercase fragments.
+      const norm = (v) => String(v).replace(/[\s\u00a0]+/g, ' ').trim();
+      clean[f] = [...new Set(list
+        .map((v) => (f === 'wrapUp' ? norm(v) : norm(v).toLowerCase()))
+        .filter(Boolean))];
     }
     res.json(await setSetting('call_columns', clean));
   } catch (err) {

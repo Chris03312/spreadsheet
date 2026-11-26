@@ -8,6 +8,7 @@ const FIELDS = [
   ['endTime', 'End time', 'Filled when the call ends'],
   ['outcome', 'Call outcome', 'Filled with Completed / No Answer / Busy'],
   ['timeShortcut', 'Ctrl+Shift+; columns', 'Columns where the shortcut stamps the current time'],
+  ['wrapUp', 'End-of-call form', 'Exact column names asked after each call, in order. A column with a Dropdowns list becomes a select; the rest are text fields.'],
 ];
 
 const toText = (list) => (list || []).join(', ');

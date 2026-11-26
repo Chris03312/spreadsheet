@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Phone, PhoneIncoming, PhoneOutgoing, Clock, Trash2,
-  Edit3, Check, X, MessageSquare, ChevronDown, PlayCircle, Mic
+  Edit3, Check, X, MessageSquare, ChevronDown, PlayCircle, Mic, Download
 } from 'lucide-react';
 import { formatDuration, formatTime } from '../lib/format';
 import { useConfirm } from './ConfirmDialog';
@@ -14,18 +14,33 @@ function RecordingPlayer({ name, token }) {
 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
 
+  // Returns the blob url (loading it once).
   const load = async () => {
+    if (url) return url;
     setState('loading');
     try {
       const res = await fetch(`/api/recordings/${encodeURIComponent(name)}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error();
-      setUrl(URL.createObjectURL(await res.blob()));
+      const u = URL.createObjectURL(await res.blob());
+      setUrl(u);
       setState('idle');
+      return u;
     } catch {
       setState('error');
+      return null;
     }
+  };
+
+  // Saves the file under its readable name: Agent_First-Last_Phone_Time.m4a.
+  const download = async () => {
+    const u = await load();
+    if (!u) return;
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = name;
+    a.click();
   };
 
   return (
@@ -37,6 +52,9 @@ function RecordingPlayer({ name, token }) {
           <PlayCircle size={12} /> {state === 'loading' ? 'Loading…' : 'Play recording'}
         </button>
       )}
+      <button className="call-history-action-btn" onClick={download} disabled={state === 'loading'} title={name} aria-label={`Download ${name}`}>
+        <Download size={12} /> Download
+      </button>
       {state === 'error' && <span className="call-history-recording-error">Recording could not be loaded.</span>}
     </div>
   );

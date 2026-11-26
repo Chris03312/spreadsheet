@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Save, Trash2, XCircle, Plus, Copy } from 'lucide-react';
+import { Save, Trash2, XCircle, Plus, Copy, GripVertical } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
 
 // Admin picks which column names become dropdowns and their options, either
 // for all campaigns (Universal) or for one campaign. A campaign's list for a
 // column replaces the universal list for that column in its spreadsheets.
+// Each column's options are a list that can be dragged to reorder.
 export default function DropdownsTab({ headers }) {
   const confirm = useConfirm();
   const [campaigns, setCampaigns] = useState([]);
@@ -13,6 +14,8 @@ export default function DropdownsTab({ headers }) {
   const [inherited, setInherited] = useState([]); // universal columns this campaign doesn't override
   const [newHeader, setNewHeader] = useState('');
   const [newOption, setNewOption] = useState({}); // header -> text being typed
+  const [dragOpt, setDragOpt] = useState(null); // { header, index } option being dragged
+  const [dragOverOpt, setDragOverOpt] = useState(null); // { header, index } option being hovered
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
@@ -101,6 +104,20 @@ export default function DropdownsTab({ headers }) {
     }
   };
 
+  // ---- Reordering options (drag and drop) ----
+
+  const dropOption = (col, to) => {
+    const from = dragOpt && dragOpt.header === col.column_header ? dragOpt.index : -1;
+    setDragOpt(null);
+    setDragOverOpt(null);
+    if (from < 0 || from === to) return;
+    const next = [...col.options];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setOptions(col.column_header, next);
+    save(col.column_header, next); // positions are stored in list order
+  };
+
   return (
     <div className="admin-tab-body">
       <section className="admin-section">
@@ -121,8 +138,24 @@ export default function DropdownsTab({ headers }) {
 
         {msg && <div className="success-msg">{msg}</div>}
 
+        <div className="dropdown-new-row dropdown-new-row-top">
+          <div className="form-group">
+            <label>New column name</label>
+            <input
+              type="text"
+              value={newHeader}
+              onChange={(e) => setNewHeader(e.target.value)}
+              onKeyDown={onEnter(() => { addColumn(newHeader.trim()); setNewHeader(''); })}
+              placeholder="e.g. Call Result"
+            />
+          </div>
+          <button className="btn btn-primary" onClick={() => { addColumn(newHeader.trim()); setNewHeader(''); }} disabled={!newHeader.trim()}>
+            <Plus size={15} /> Add Column
+          </button>
+        </div>
+
         {columns.length === 0 ? (
-          <p className="admin-empty">No dropdown columns for {scopeName} yet. Add one below.</p>
+          <p className="admin-empty">No dropdown columns for {scopeName} yet. Add one above.</p>
         ) : (
           <div className="dropdown-columns-list">
             {columns.map((col) => (
@@ -138,22 +171,37 @@ export default function DropdownsTab({ headers }) {
                     </button>
                   </div>
                 </div>
-                <div className="dropdown-options-tags">
+                <div className="dropdown-options-list">
                   {col.options.length === 0 && (
                     <span className="admin-cell-muted">No options yet — type one below and press Enter.</span>
                   )}
-                  {col.options.map((opt, i) => (
-                    <span key={opt} className="dropdown-tag">
-                      {opt}
-                      <button
-                        className="dropdown-tag-remove"
-                        onClick={() => setOptions(col.column_header, col.options.filter((_, j) => j !== i))}
-                        title="Remove"
+                  {col.options.map((opt, i) => {
+                    const isDragged = dragOpt && dragOpt.header === col.column_header && dragOpt.index === i;
+                    const isOver = dragOverOpt && dragOverOpt.header === col.column_header && dragOverOpt.index === i;
+                    return (
+                      <div
+                        key={`${opt}-${i}`}
+                        className={`dropdown-option-row${isDragged ? ' dragging' : ''}${isOver ? ' drag-over' : ''}`}
+                        draggable
+                        title="Drag to reorder"
+                        onDragStart={(e) => { setDragOpt({ header: col.column_header, index: i }); e.dataTransfer.effectAllowed = 'move'; }}
+                        onDragEnd={() => { setDragOpt(null); setDragOverOpt(null); }}
+                        onDragOver={(e) => { e.preventDefault(); setDragOverOpt({ header: col.column_header, index: i }); }}
+                        onDragLeave={() => setDragOverOpt((v) => (v && v.header === col.column_header && v.index === i ? null : v))}
+                        onDrop={(e) => { e.preventDefault(); dropOption(col, i); }}
                       >
-                        <XCircle size={12} />
-                      </button>
-                    </span>
-                  ))}
+                        <GripVertical size={14} className="dropdown-option-grip" aria-hidden="true" />
+                        <span className="dropdown-option-text">{opt}</span>
+                        <button
+                          className="dropdown-option-remove"
+                          onClick={() => setOptions(col.column_header, col.options.filter((_, j) => j !== i))}
+                          title="Remove"
+                        >
+                          <XCircle size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div className="dropdown-add-row">
                   <input
@@ -177,22 +225,6 @@ export default function DropdownsTab({ headers }) {
           </div>
         )}
 
-        <div className="dropdown-new-row">
-          <div className="form-group">
-            <label>New column name</label>
-            <input
-              type="text"
-              value={newHeader}
-              onChange={(e) => setNewHeader(e.target.value)}
-              onKeyDown={onEnter(() => { addColumn(newHeader.trim()); setNewHeader(''); })}
-              placeholder="e.g. Call Result"
-            />
-          </div>
-          <button className="btn btn-primary" onClick={() => { addColumn(newHeader.trim()); setNewHeader(''); }} disabled={!newHeader.trim()}>
-            <Plus size={15} /> Add Column
-          </button>
-        </div>
-
         {scope && inherited.length > 0 && (
           <div style={{ marginTop: 24 }}>
             <h3 style={{ fontSize: 14, marginBottom: 6 }}>Inherited from Universal</h3>
@@ -210,8 +242,12 @@ export default function DropdownsTab({ headers }) {
                       </button>
                     </div>
                   </div>
-                  <div className="dropdown-options-tags">
-                    {col.options.map((opt) => <span key={opt} className="dropdown-tag">{opt}</span>)}
+                  <div className="dropdown-options-list">
+                    {col.options.map((opt) => (
+                      <div key={opt} className="dropdown-option-row static">
+                        <span className="dropdown-option-text">{opt}</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}

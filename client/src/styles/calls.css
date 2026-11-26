@@ -117,7 +117,9 @@
   transition: background var(--transition-fast);
 }
 
-.call-history-item-header:hover {
+/* Hover tints the whole closed call; an opened call stays one plain block
+   (a grey header strip over white details looked broken). */
+.call-history-item:not(.expanded):hover {
   background: var(--surface-soft);
 }
 
@@ -845,3 +847,4 @@
 }
 .call-history-scope button.active { color: #fff; background: var(--accent); }
 .call-history-scope button:disabled { opacity: 0.45; cursor: not-allowed; }
+.call-history-recording { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

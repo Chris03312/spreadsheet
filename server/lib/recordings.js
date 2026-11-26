@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const pool = require('../db/pool');
 const { normalizePhone } = require('./phone');
+const rowOrder = require('./rowOrder');
 
 const RECORDINGS_DIR = path.resolve(process.env.RECORDINGS_DIR || path.join(__dirname, '..', '..', 'recordings'));
 const NAME_RE = /^[A-Za-z0-9_-]+\.m4a$/;
@@ -25,14 +26,99 @@ const samePhone = (a, b) => {
   return !!x && x === y;
 };
 
+// "Christian Catalan" -> "Christian-Catalan": letters, digits and dashes only,
+// so the result is a valid recording name (NAME_RE) on every OS.
+const namePart = (s) => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+
+// The lead's name from the call's row: first_name + last_name, else a name column.
+async function leadName(sheetId, rid) {
+  if (!sheetId || !Number.isInteger(rid) || rid < 0) return '';
+  const [headerRid] = await rowOrder.ridsForRead(sheetId, [0]);
+  if (headerRid === null || headerRid === undefined) return '';
+  const { rows } = await pool.query(
+    'SELECT row_index, col_index, value FROM cells WHERE sheet_id = $1 AND row_index = ANY($2::int[])',
+    [sheetId, [headerRid, rid]]
+  );
+  const header = new Map();
+  const value = new Map();
+  rows.forEach((c) => (c.row_index === headerRid ? header : value).set(c.col_index, String(c.value || '').trim()));
+  const colOf = (re) => [...header].find(([, h]) => re.test(h.toLowerCase()));
+  const get = (re) => { const c = colOf(re); return c ? value.get(c[0]) || '' : ''; };
+  const full = [get(/^first[\s_-]*name$/), get(/^last[\s_-]*name$/)].filter(Boolean).join(' ');
+  return full || get(/^((full|customer|client|lead|contact|borrower|account)[\s_-]*)?name$/);
+}
+
+// Agent_First-Last_Phone_YYYYMMDD-HHMMSS.m4a (the time keeps repeat calls apart).
+async function friendlyName(logId, recordingId) {
+  const { rows } = await pool.query(
+    `SELECT cl.sheet_id, cl.row_index, cl.phone_number, r.started_at,
+            COALESCE(NULLIF(u.full_name, ''), u.username) AS agent
+     FROM call_logs cl
+     JOIN call_recordings r ON r.id = $2
+     LEFT JOIN users u ON u.id = cl.user_id
+     WHERE cl.id = $1`,
+    [logId, recordingId]
+  );
+  const c = rows[0];
+  if (!c) return null;
+  const t = new Date(c.started_at || Date.now());
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}${p2(t.getSeconds())}`;
+  const parts = [namePart(c.agent) || 'agent', namePart(await leadName(c.sheet_id, c.row_index)), digits(c.phone_number).slice(0, 15), stamp];
+  const base = parts.filter(Boolean).join('_');
+  let name = `${base}.m4a`;
+  for (let i = 2; fs.existsSync(path.join(RECORDINGS_DIR, name)); i += 1) name = `${base}-${i}.m4a`;
+  return name;
+}
+
+// Links a recording to its call log, renaming the file to its readable name.
+// If renaming fails the recording keeps its upload name; nothing is lost.
 async function link(logId, recordingId, fileName) {
+  let name = fileName;
+  const nice = await friendlyName(logId, recordingId).catch(() => null);
+  if (nice && nice !== fileName) {
+    try {
+      await fs.promises.rename(path.join(RECORDINGS_DIR, fileName), path.join(RECORDINGS_DIR, nice));
+      name = nice;
+    } catch (err) {
+      console.warn(`[recordings] kept ${fileName}: ${err.message}`);
+    }
+  }
   const updated = await pool.query(
     'UPDATE call_logs SET recording_url = $1 WHERE id = $2 AND recording_url IS NULL RETURNING id',
-    [fileName, logId]
+    [name, logId]
   );
-  if (!updated.rows.length) return null;
-  await pool.query('UPDATE call_recordings SET call_log_id = $1 WHERE id = $2', [logId, recordingId]);
+  if (!updated.rows.length) {
+    // Another recording won the race: put this file's name back.
+    if (name !== fileName) await fs.promises.rename(path.join(RECORDINGS_DIR, name), path.join(RECORDINGS_DIR, fileName)).catch(() => {});
+    return null;
+  }
+  await pool.query('UPDATE call_recordings SET call_log_id = $1, file_name = $3 WHERE id = $2', [logId, recordingId, name]);
   return logId;
+}
+
+// One-off: gives already-linked recordings their readable name.
+async function renameLinkedRecordings() {
+  const { rows } = await pool.query(
+    `SELECT cl.id AS log_id, r.id AS rec_id, cl.recording_url
+     FROM call_logs cl JOIN call_recordings r ON r.call_log_id = cl.id AND r.file_name = cl.recording_url`
+  );
+  let renamed = 0;
+  for (const row of rows) {
+    const nice = await friendlyName(row.log_id, row.rec_id);
+    if (!nice || nice === row.recording_url || !/^\d+-\d+-/.test(row.recording_url)) continue;
+    try {
+      await fs.promises.rename(path.join(RECORDINGS_DIR, row.recording_url), path.join(RECORDINGS_DIR, nice));
+    } catch (err) {
+      console.warn(`[recordings] ${row.recording_url}: ${err.message}`);
+      continue;
+    }
+    await pool.query('UPDATE call_logs SET recording_url = $1 WHERE id = $2', [nice, row.log_id]);
+    await pool.query('UPDATE call_recordings SET file_name = $1 WHERE id = $2', [nice, row.rec_id]);
+    renamed += 1;
+  }
+  return renamed;
 }
 
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -110,4 +196,4 @@ async function linkRecordingToLog(logId) {
   return rec ? link(logId, rec.id, rec.file_name) : null;
 }
 
-module.exports = { RECORDINGS_DIR, isRecordingName, storeRecording, linkRecordingToLog };
+module.exports = { RECORDINGS_DIR, isRecordingName, storeRecording, linkRecordingToLog, renameLinkedRecordings, namePart, friendlyName };

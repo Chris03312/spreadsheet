@@ -5,11 +5,13 @@
 const pool = require('../db/pool');
 const { decryptSecret } = require('./crypto');
 
-// The agent's phone ({ url, user, password, hookToken }), or null when they haven't set one.
+// The agent's phone ({ url, user, password, hookToken, agent }), or null when they haven't set one.
+// `agent` is the name the phone shows as "connected to".
 async function getCallgate(userId) {
   if (!userId) return null;
   const { rows } = await pool.query(
-    `SELECT callgate_url AS url, callgate_user AS user, callgate_password AS password, callgate_hook_token AS "hookToken"
+    `SELECT callgate_url AS url, callgate_user AS user, callgate_password AS password, callgate_hook_token AS "hookToken",
+            COALESCE(NULLIF(full_name, ''), username) AS agent
      FROM users WHERE id = $1`,
     [userId]
   );
@@ -60,7 +62,8 @@ async function registerCallgateWebhooks(phone, hookToken, events = CALL_EVENTS) 
           Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ id: `callcenter-${event}`, event, url: `${webhookBase}/api/callgate/webhook/${hookToken}` }),
+        // `agent`: shown in the Call Gateway app as who the phone is connected to.
+        body: JSON.stringify({ id: `callcenter-${event}`, event, url: `${webhookBase}/api/callgate/webhook/${hookToken}`, agent: phone.agent || '' }),
         signal: AbortSignal.timeout(10000),
       });
     } catch (err) {

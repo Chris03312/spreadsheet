@@ -166,12 +166,20 @@ public class GatewayService extends Service {
     String status() {
         if (serverError != null) return "Not running: " + serverError;
         return "Running at " + address()
-                + (isLinked() ? "\nLinked to the PC server" : "\nNot linked to the PC server yet");
+                + (!isLinked() ? "\nNot linked to the PC server yet"
+                    : linkedAgent() != null ? "\nConnected to " + linkedAgent() + "'s softphone"
+                    : "\nConnected to the softphone");
     }
 
     // For the app screens.
     String serverError() { return serverError; }
     boolean isLinked() { return webhooks.recordingUrl() != null; }
+    /** Whose softphone uses this phone (null if unknown) and the server it reports to. */
+    String linkedAgent() { return webhooks.agent(); }
+    String linkedServer() { return webhooks.serverHost(); }
+    /** Last time the softphone's server reached this phone with the right login (0 = not since start). */
+    long lastContact() { return lastContact; }
+    private volatile long lastContact;
     boolean isInCall() { return inCall; }
     boolean isRecording() { return recorder.isRecording(); }
     File recordingsDir() { return recordingsDir; }
@@ -210,6 +218,7 @@ public class GatewayService extends Service {
             r.headers.put("WWW-Authenticate", "Basic realm=\"Call Gateway\"");
             return r;
         }
+        lastContact = System.currentTimeMillis();
         String path = req.path.replaceAll("/+$", "");
         if (path.equals("/api/v1/calls")) {
             if (req.method.equals("POST")) return startCall(req);
@@ -225,7 +234,7 @@ public class GatewayService extends Service {
                 if (event.isEmpty() || !(url.startsWith("http://") || url.startsWith("https://"))) {
                     return HttpServer.Response.message(400, "event and an http(s) url are required");
                 }
-                JSONObject hook = webhooks.register(body.optString("id"), event, url);
+                JSONObject hook = webhooks.register(body.optString("id"), event, url, body.optString("agent"));
                 GatewayLog.add("Linked " + event + " to the PC server");
                 updateNotification();
                 uploader.retryPending(); // the server address may be new

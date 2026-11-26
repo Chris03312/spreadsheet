@@ -38,8 +38,8 @@ final class Webhooks {
         }
     }
 
-    /** Adds or replaces (same id) a webhook. */
-    synchronized JSONObject register(String id, String event, String url) throws JSONException {
+    /** Adds or replaces (same id) a webhook. `agent`: whose softphone registered it ("" if unknown). */
+    synchronized JSONObject register(String id, String event, String url, String agent) throws JSONException {
         if (id == null || id.isEmpty()) id = UUID.randomUUID().toString();
         JSONArray current = list();
         JSONArray next = new JSONArray();
@@ -48,6 +48,7 @@ final class Webhooks {
             if (!id.equals(w.optString("id"))) next.put(w);
         }
         JSONObject hook = new JSONObject().put("id", id).put("event", event).put("url", url);
+        if (agent != null && !agent.isEmpty()) hook.put("agent", agent);
         next.put(hook);
         prefs.setWebhooksJson(next.toString());
         return hook;
@@ -79,6 +80,24 @@ final class Webhooks {
             if (at >= 0) return url.substring(0, at) + RECORDING_PATH + url.substring(at + WEBHOOK_PATH.length());
         }
         return null;
+    }
+
+    /** The agent whose softphone uses this phone, or null if the server didn't say. */
+    synchronized String agent() {
+        JSONArray hooks = list();
+        for (int i = 0; i < hooks.length(); i++) {
+            JSONObject w = hooks.optJSONObject(i);
+            if (w != null && !w.optString("agent").isEmpty()) return w.optString("agent");
+        }
+        return null;
+    }
+
+    /** The PC server's address (host:port) the call events go to, or null. */
+    synchronized String serverHost() {
+        String rec = recordingUrl();
+        if (rec == null) return null;
+        android.net.Uri u = android.net.Uri.parse(rec);
+        return u.getPort() > 0 ? u.getHost() + ":" + u.getPort() : u.getHost();
     }
 
     /** POSTs `event` to every matching webhook, in the background. */

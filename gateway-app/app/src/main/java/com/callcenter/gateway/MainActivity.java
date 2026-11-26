@@ -203,8 +203,13 @@ public class MainActivity extends Activity {
             detail = "Enter the details below in the softphone (⚙) and click Save.";
         } else {
             color = GREEN;
-            headline = "Ready for calls";
-            detail = "Linked to the PC server. Every answered call is recorded.";
+            String agent = service.linkedAgent();
+            String server = service.linkedServer();
+            headline = "Connected to softphone";
+            detail = (agent != null ? "In use by " + agent + "'s softphone" : "In use by a softphone")
+                    + (server != null ? " on " + server : "") + ".\n"
+                    + (service.lastContact() > 0 ? "Last contact " + ago(service.lastContact()) + ". " : "")
+                    + "Ready for calls; every answered call is recorded.";
         }
         LinearLayout status = card(page);
         LinearLayout row = new LinearLayout(this);
@@ -247,7 +252,9 @@ public class MainActivity extends Activity {
 
         // What to type into the softphone
         LinearLayout login = card(page);
-        login.addView(sectionLabel("Enter in the softphone (⚙)"));
+        login.addView(sectionLabel(service != null && service.isLinked()
+                ? "Already entered in the softphone (⚙)"
+                : "Enter in the softphone (⚙)"));
         login.addView(keyValue("Phone address", service == null ? "…" : service.address()));
         login.addView(keyValue("Username", prefs.username()));
         login.addView(keyValue("Password", prefs.password()));
@@ -622,6 +629,15 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return isoUtc;
         }
+    }
+
+    /** "just now" / "5 min ago" / "2 h ago" / "Nov 26, 9:15 AM". */
+    private static String ago(long millis) {
+        long min = (System.currentTimeMillis() - millis) / 60000;
+        if (min < 1) return "just now";
+        if (min < 60) return min + " min ago";
+        if (min < 24 * 60) return (min / 60) + " h ago";
+        return new SimpleDateFormat("MMM d, h:mm a", Locale.US).format(new Date(millis));
     }
 
     private static String duration(long sec) {

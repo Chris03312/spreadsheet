@@ -245,6 +245,45 @@
   margin-bottom: 8px;
 }
 
+/* Editable options: a list you can drag to reorder. */
+.dropdown-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 28px;
+  margin-bottom: 10px;
+}
+.dropdown-option-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--text);
+  cursor: grab;
+  transition: opacity var(--transition-fast), border-color var(--transition-fast), background var(--transition-fast);
+}
+.dropdown-option-row.dragging { opacity: 0.4; }
+.dropdown-option-row.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+.dropdown-option-row.static { cursor: default; }
+.dropdown-option-grip { flex-shrink: 0; color: var(--text-muted); }
+.dropdown-option-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-option-remove {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+  opacity: 0.6;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+.dropdown-option-remove:hover { opacity: 1; color: var(--danger); }
+
 .dropdown-tag {
   display: inline-flex;
   align-items: center;

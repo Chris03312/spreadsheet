@@ -17,6 +17,8 @@ router.get('/:name', async (req, res) => {
       return res.status(404).json({ error: 'Recording not found.' });
     }
     res.type('audio/mp4');
+    // Saving the file keeps its readable name (Agent_Lead_Phone_Time.m4a).
+    res.set('Content-Disposition', `inline; filename="${name}"`);
     res.sendFile(path.join(RECORDINGS_DIR, name), (err) => {
       if (err && !res.headersSent) res.status(404).json({ error: 'Recording file is missing.' });
     });

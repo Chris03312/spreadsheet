@@ -388,6 +388,12 @@
   align-items: flex-end;
   margin-top: 20px;
 }
+.dropdown-new-row-top {
+  margin-top: 0;
+  margin-bottom: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
 
 .dropdown-new-row .form-group {
   margin-bottom: 0;

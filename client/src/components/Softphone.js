@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Phone, PhoneOff, Clock, User, ChevronLeft,
-  Minimize2, Maximize2, History, Settings,
+  Minimize2, Maximize2, History, Settings, ListOrdered,
 } from 'lucide-react';
 import useDraggablePanel from '../hooks/useDraggablePanel';
 import Dialpad from './softphone/Dialpad';
@@ -28,8 +28,12 @@ const NO_PHONE = { url: '', username: '', hasPassword: false };
  *   dialRequest     – { number, row, at } from the lead queue; dials when it changes
  *   dockEl          – ref to the toolbar slot for the minimized chip
  *   headerByColRef  – ref: col index -> lowercase header (to find time/outcome columns)
- *   callColumns     – admin mapping: { dialingTime, talkStartTime, endTime, outcome } header fragments
+ *   headerTextRef   – ref: col index -> header text as typed (for the wrap-up labels)
+ *   dropdowns       – header (lowercase) -> options, from Admin → Dropdowns
+ *   callColumns     – admin mapping: { dialingTime, talkStartTime, endTime, outcome, wrapUp }
+ *                     wrapUp lists the columns asked after each call, in order.
  *   onSaveTimeToCell(row, col, value) – writes into the grid
+ *   onSaveCells(row, [{ col, value }]) – writes several cells in one save
  *   onCallEnded({ row, direction, talkDuration }) – lets the queue auto-advance
  *
  * Call history for the selected row slides out of the panel (History button).
@@ -50,17 +54,33 @@ function claimInboundLog(startedAt) {
 
 export default function Softphone({
   socket, spreadsheetId, sheetId, token,
-  selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, callColumns = {},
-  onSaveTimeToCell, onCallEnded,
+  selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, headerTextRef, dropdowns = {}, callColumns = {},
+  onSaveTimeToCell, onSaveCells, onCallEnded,
+  getLead,              // row -> { name, phone } from the queue, for the call screen
+  outcomeOptions = [],  // call results the agent picks after a call
+  queueCount,           // uncalled leads, shown on the Queue tab
+  onCallbacksChanged,   // a callback was scheduled from the result step
+  onPickCallback,       // ({ row, phone }) open the full callback form
+  children, // the Queue tab: the calling queue (one agent console)
 }) {
-  const [historyOpen, setHistoryOpen] = useState(false);
+  // Tabs: Queue | Dialer (Call while talking, Result after) | History.
+  const [tab, setTab] = useState(children ? 'queue' : 'dialer');
+  // After an outbound call from a row: the agent must pick a result before the next call.
+  const [wrapUp, setWrapUp] = useState(null); // { row, number, talk } | null
+  const [result, setResult] = useState('');
+  const [fieldValues, setFieldValues] = useState({}); // wrap-up columns: col -> typed value
+  const [callbackAt, setCallbackAt] = useState(null); // Date | null
+  const [notes, setNotes] = useState('');
+  const [savingResult, setSavingResult] = useState(false);
+  const lastLogIdRef = useRef(null);
   // Bumped when a call log is saved (and again once its recording has had
   // time to upload), so an open call log refreshes itself.
   const [logsVersion, setLogsVersion] = useState(0);
   useEffect(() => {
     if (!socket) return undefined;
     const timers = [];
-    const onSaved = () => {
+    const onSaved = (log) => {
+      if (log && log.id) lastLogIdRef.current = log.id;
       setLogsVersion((v) => v + 1);
       timers.push(setTimeout(() => setLogsVersion((v) => v + 1), 8000));
     };
@@ -71,7 +91,7 @@ export default function Softphone({
     };
   }, [socket]);
   const [minimized, setMinimized] = useState(true); // docked in the toolbar until expanded
-  const [view, setView] = useState('dial'); // dial | settings
+  const [view, setView] = useState('dial'); // dial | settings (settings covers the tabs)
   const [status, setStatus] = useState('idle'); // idle | ringing | answered | error
   const [phoneNumber, setPhoneNumber] = useState('');
   const [remoteParty, setRemoteParty] = useState('');
@@ -136,16 +156,73 @@ export default function Softphone({
   };
   const fillRef = useRef(fillColumn);
   fillRef.current = fillColumn;
+  // Same, for a row whose call has already ended (the result step).
+  const fillRow = (row, field, value) => {
+    const fragments = callColumns[field] || [];
+    if (!onSaveTimeToCell || !headerByColRef.current) return;
+    Object.entries(headerByColRef.current).forEach(([col, header]) => {
+      if (fragments.some((f) => header.includes(f))) onSaveTimeToCell(row, Number(col), value);
+    });
+  };
+  const hasOutcomeColumn = (callColumns.outcome || []).length > 0;
+  const hasOutcomeRef = useRef(hasOutcomeColumn);
+  hasOutcomeRef.current = hasOutcomeColumn;
+  const outcomeOptionsRef = useRef(outcomeOptions);
+  outcomeOptionsRef.current = outcomeOptions;
+
+  // The end-of-call form: the admin's wrap-up column names (Admin → Call
+  // Settings), matched to this tab's headers. A column with a Dropdowns list
+  // gets a select; the others get a text field. The "result" field — matched
+  // from the Call outcome setting, else the first Call Result / Call Disposition
+  // column — is the one the queue waits for before it moves on.
+  const wrapUpFields = (() => {
+    const names = Array.isArray(callColumns.wrapUp) ? callColumns.wrapUp : [];
+    const headers = headerByColRef.current || {};
+    const texts = (headerTextRef && headerTextRef.current) || {};
+    const seen = new Set();
+    const fields = [];
+    for (const name of names) {
+      const key = String(name).replace(/[\s\u00a0]+/g, ' ').trim().toLowerCase();
+      if (!key) continue;
+      const entry = Object.entries(headers).find(([, h]) => h === key)
+        || Object.entries(headers).find(([, h]) => h && (h.includes(key) || key.includes(h)));
+      if (!entry) continue;
+      const col = Number(entry[0]);
+      if (seen.has(col)) continue;
+      seen.add(col);
+      fields.push({ col, header: entry[1], label: texts[col] || name, options: dropdowns[entry[1]] || [] });
+    }
+    const fragments = callColumns.outcome || [];
+    let outcomeIndex = fragments.length
+      ? fields.findIndex((f) => fragments.some((frag) => f.header.includes(frag)))
+      : -1;
+    if (outcomeIndex < 0) outcomeIndex = fields.findIndex((f) => /result/i.test(f.header));
+    if (outcomeIndex < 0) outcomeIndex = fields.findIndex((f) => /disposition/i.test(f.header));
+    fields.forEach((f, i) => {
+      f.isOutcome = i === outcomeIndex;
+      // No Dropdowns list for the result column: offer the usual result list.
+      if (f.isOutcome && !f.options.length) f.options = outcomeOptions;
+    });
+    return fields;
+  })();
+  const wrapUpFieldsRef = useRef(wrapUpFields);
+  wrapUpFieldsRef.current = wrapUpFields;
+  const outcomeCol = wrapUpFields.find((f) => f.isOutcome) || null;
+  const outcomeColRef = useRef(outcomeCol ? outcomeCol.col : null);
+  outcomeColRef.current = outcomeCol ? outcomeCol.col : null;
+  const resultMissing = wrapUpFields.length ? (outcomeCol ? !result : false) : !result;
 
   useEffect(() => {
     if (!socket) return undefined;
     const onRinging = (data) => {
       setStatus('ringing');
+      setTab('dialer');
       if (data.phoneNumber) setRemoteParty(data.phoneNumber);
       call.current.startedAt = call.current.startedAt || data.startedAt;
     };
     const onIncoming = (data) => {
       setStatus('incoming');
+      setTab('dialer');
       call.current = { direction: 'inbound', number: data.phoneNumber || '', startedAt: data.startedAt };
       if (data.phoneNumber) setRemoteParty(data.phoneNumber);
       setFlash(`Incoming call from ${data.phoneNumber || 'unknown'} — answer on your phone.`);
@@ -188,8 +265,19 @@ export default function Softphone({
       fillRef.current('endTime', clockTime(new Date(data.endedAt)));
       fillRef.current('outcome', talk > 0 ? 'Completed' : 'No Answer');
       setStatus('idle');
-      if (mine && direction === 'outbound' && row !== null && row !== undefined && onCallEndedRef.current) {
-        onCallEndedRef.current({ row, direction, talkDuration: talk });
+      const fromRow = mine && direction === 'outbound' && row !== null && row !== undefined;
+      const hasWrapUp = wrapUpFieldsRef.current.length > 0;
+      if (fromRow && (hasWrapUp || hasOutcomeRef.current)) {
+        // The result step: the queue moves on once the agent saves the form.
+        setWrapUp({ row, number: call.current.number, talk });
+        // Not answered: pre-pick "No Answer" (if the list has it), one click to save.
+        setResult(talk > 0 ? '' : (outcomeOptionsRef.current.find((o) => /no\s*answer/i.test(o)) || ''));
+        setFieldValues({});
+        setCallbackAt(null);
+        setTab('dialer');
+      } else {
+        if (fromRow && onCallEndedRef.current) onCallEndedRef.current({ row, direction, talkDuration: talk });
+        setNotes('');
       }
       call.current = {}; // the next call's events must not look like this tab's
     };
@@ -209,6 +297,15 @@ export default function Softphone({
   const dial = (rawNumber = phoneNumber, row = selectedRow) => {
     const number = String(rawNumber || '').trim();
     if (!number || !phoneReady || status !== 'idle') return;
+    if (wrapUp) {
+      setTab('dialer');
+      setMinimized(false);
+      setFlash('Pick a call result first.');
+      setTimeout(() => setFlash(''), 4000);
+      return;
+    }
+    lastLogIdRef.current = null;
+    setNotes('');
     call.current = { number, row, spreadsheetId, sheetId, direction: 'outbound', startedAt: new Date().toISOString(), mine: true };
     setRemoteParty(number);
     setPhoneNumber(number);
@@ -241,7 +338,7 @@ export default function Softphone({
 
   // Enter dials while the softphone is open and ready — also from the spreadsheet
   // (selecting a row fills the number). Typing in a cell or a form field keeps Enter.
-  const canDial = !minimized && view === 'dial' && status === 'idle' && !!phoneNumber.trim() && phoneReady;
+  const canDial = !minimized && view === 'dial' && tab === 'dialer' && !wrapUp && status === 'idle' && !!phoneNumber.trim() && phoneReady;
   useEffect(() => {
     if (!canDial) return undefined;
     const onKey = (e) => {
@@ -275,160 +372,323 @@ export default function Softphone({
       startedAt: c.startedAt,
       answeredAt: c.answeredAt || null,
       endedAt: c.endedAt || new Date().toISOString(),
+      notes,
     });
   };
   const insertLogRef = useRef(insertLog);
   insertLogRef.current = insertLog;
 
+  // Saves the result step: every filled wrap-up column into its mapped cell,
+  // the note onto the call log, an optional callback; then the queue moves on.
+  const saveResult = async (dialNext) => {
+    const fields = wrapUpFieldsRef.current;
+    const needsResult = fields.length === 0 || outcomeColRef.current !== null;
+    if (!wrapUp || (needsResult && !result) || savingResult) return;
+    setSavingResult(true);
+    const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const cells = [];
+    fields.forEach((f) => {
+      const value = (f.isOutcome ? result : (fieldValues[f.col] || '')).trim();
+      if (value) cells.push({ col: f.col, value });
+    });
+    if (cells.length) {
+      if (onSaveCells) onSaveCells(wrapUp.row, cells);
+      else cells.forEach((c) => onSaveTimeToCell(wrapUp.row, c.col, c.value));
+    } else if (fields.length === 0) {
+      fillRow(wrapUp.row, 'outcome', result);
+    }
+    const jobs = [];
+    if (lastLogIdRef.current) {
+      jobs.push(fetch(`/api/spreadsheets/${spreadsheetId}/call-logs/${lastLogIdRef.current}`, {
+        method: 'PUT', headers: auth, body: JSON.stringify({ notes }),
+      }));
+    }
+    if (callbackAt) {
+      jobs.push(fetch('/api/scheduled-calls', {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ spreadsheetId, sheetId, rowIndex: wrapUp.row, phone_number: wrapUp.number, call_at: callbackAt.toISOString(), notes: notes || null }),
+      }).then((r) => { if (!r.ok) throw new Error('callback'); if (onCallbacksChanged) onCallbacksChanged(); }));
+    }
+    const failed = (await Promise.allSettled(jobs)).some((j) => j.status === 'rejected' || (j.value && j.value.ok === false));
+    setSavingResult(false);
+    if (failed) {
+      setFlash('The result is saved, but the note or callback could not be saved.');
+      setTimeout(() => setFlash(''), 6000);
+    }
+    const done = wrapUp;
+    setWrapUp(null);
+    setNotes('');
+    setFieldValues({});
+    if (onCallEndedRef.current) onCallEndedRef.current({ row: done.row, direction: 'outbound', talkDuration: done.talk, outcome: result, dialNext });
+    if (!dialNext && children) setTab('queue');
+  };
+
   const inCall = status === 'incoming' || status === 'ringing' || status === 'answered';
-  const label = STATUS_LABEL[status];
+  const label = wrapUp ? 'Result needed' : STATUS_LABEL[status];
   const toggleView = (v) => setView(view === v ? 'dial' : v);
+  const callLead = getLead && wrapUp ? getLead(wrapUp.row) : (getLead && inCall && Number.isInteger(call.current.row) ? getLead(call.current.row) : null);
+  const callRow = wrapUp ? wrapUp.row : call.current.row;
+  const isCallback = /call\s*-?\s*back/i.test(result);
+  const callbackChoices = (() => {
+    const now = new Date();
+    const at = (h, dayOffset = 0) => { const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(h, 0, 0, 0); return d; };
+    const list = [['In 1 hour', new Date(now.getTime() + 3600e3)]];
+    if (now.getHours() < 17) list.push(['Today 5:00 PM', at(17)]);
+    list.push(['Tomorrow 9:00 AM', at(9, 1)]);
+    return list;
+  })();
+  const dialerTabLabel = wrapUp ? 'Result' : inCall ? 'Call' : 'Dialer';
+  const notSetUp = !!callgate && !phoneReady;
 
   // Minimized: a compact chip docked in the spreadsheet toolbar.
+  const chipState = wrapUp ? 'wrapup' : inCall ? status : notSetUp ? 'setup' : 'idle';
   if (minimized && dockEl && dockEl.current) {
     return createPortal(
-      <div className="softphone-minibar">
+      <div className={`softphone-minibar chip-${chipState}`}>
         <span className="softphone-minibar-phone"><Phone size={13} /></span>
-        <span className="softphone-minibar-label">Softphone</span>
+        <span className="softphone-minibar-label">{notSetUp && !inCall ? 'Set up phone' : 'Softphone'}</span>
         {inCall && remoteParty && <span className="softphone-minibar-number">{remoteParty}</span>}
         {status === 'answered' && <span className="softphone-minibar-timer">{formatDuration(talkDuration)}</span>}
-        <span className={`softphone-header-status ${status}`}>{label}</span>
+        {!notSetUp && <span className={`softphone-header-status ${wrapUp ? 'wrapup' : status}`}>{label}</span>}
         {inCall && (
-          <button className="softphone-minibar-btn hangup" onClick={handleHangup} title="End call"><PhoneOff size={13} /></button>
+          <button className="softphone-minibar-btn hangup" onClick={handleHangup} title="End call" aria-label="End call"><PhoneOff size={13} /></button>
         )}
-        <button className="softphone-minibar-btn" onClick={() => setMinimized(false)} title="Expand softphone"><Maximize2 size={13} /></button>
+        <button className="softphone-minibar-btn" onClick={() => setMinimized(false)} title="Expand softphone" aria-label="Expand softphone"><Maximize2 size={13} /></button>
       </div>,
       dockEl.current
     );
   }
 
+  const tabs = [
+    ...(children ? [['queue', <><ListOrdered size={13} /> Queue{queueCount > 0 && <span className="softphone-tab-count" title={`${queueCount.toLocaleString()} uncalled`}>{queueCount >= 10000 ? `${Math.round(queueCount / 1000)}k` : queueCount.toLocaleString()}</span>}</>]] : []),
+    ['dialer', <><Phone size={13} /> {dialerTabLabel}</>],
+    ['history', <><History size={13} /> History</>],
+  ];
+
   return (
     <div
       ref={panelRef}
-      className={`softphone-panel${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}${historyOpen && !minimized ? ' with-drawer' : ''}`}
-      style={{ /* wider with the history drawer open: keep it on screen */
-        left: historyOpen && !minimized ? Math.max(4, Math.min(position.x, window.innerWidth - 624)) : position.x,
-        top: position.y,
-        right: 'auto',
-        bottom: 'auto',
-      }}
+      className={`softphone-panel tabbed state-${chipState}${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}`}
+      style={{ left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}
     >
       {/* Header (drag handle) */}
       <div className="softphone-header" onMouseDown={onDragStart} style={{ cursor: dragging ? 'grabbing' : 'grab' }}>
         <div className="softphone-title">
           <span className="softphone-title-icon"><Phone size={14} /></span>
           <span className="softphone-title-text">Softphone</span>
-          <span className={`softphone-header-status ${status}`}>{label}</span>
+          <span className={`softphone-header-status ${wrapUp ? 'wrapup' : status}`}>{label}</span>
+          {status === 'answered' && <span className="softphone-header-timer">{formatDuration(talkDuration)}</span>}
         </div>
         <div className="softphone-header-actions">
           {!minimized && (
-            <button className={`softphone-icon-btn${historyOpen ? ' active' : ''}`} onClick={() => setHistoryOpen((v) => !v)} title="Call log"><History size={13} /></button>
+            <button className={`softphone-icon-btn${view === 'settings' ? ' active' : ''}`} onClick={() => toggleView('settings')} title="Phone settings" aria-label="Phone settings"><Settings size={13} /></button>
           )}
-          {!minimized && (
-            <>
-              <button className={`softphone-icon-btn${view === 'settings' ? ' active' : ''}`} onClick={() => toggleView('settings')} title="Phone settings"><Settings size={13} /></button>
-            </>
-          )}
-          <button className="softphone-icon-btn" onClick={() => setMinimized(!minimized)} title={minimized ? 'Expand' : 'Minimize'}>
+          <button className="softphone-icon-btn" onClick={() => setMinimized(!minimized)} title={minimized ? 'Expand' : 'Minimize'} aria-label={minimized ? 'Expand softphone' : 'Minimize softphone'}>
             {minimized ? <Maximize2 size={13} /> : <Minimize2 size={13} />}
           </button>
         </div>
       </div>
 
-      {!minimized && view !== 'dial' && (
-        <div className="softphone-view">
-          <button className="softphone-view-back" onClick={() => setView('dial')}><ChevronLeft size={14} /> Back to dialer</button>
-          {view === 'settings' && callgate && (
+      {!minimized && view === 'settings' && (
+        <div className="softphone-view softphone-tabbody">
+          <button className="softphone-view-back" onClick={() => setView('dial')}><ChevronLeft size={14} /> Back</button>
+          {callgate && (
             <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
           )}
         </div>
       )}
 
-      {/* No phone yet: a centered prompt instead of the dialpad. */}
-      {!minimized && view === 'dial' && callgate && !phoneReady && (
-        <div className="softphone-setup-empty">
-          <span className="softphone-setup-empty-icon"><Phone size={22} /></span>
-          <p>No phone set up yet.</p>
-          <button className="btn btn-primary" onClick={() => setView('settings')}>Set up phone</button>
-        </div>
-      )}
-
-      {!minimized && view === 'dial' && phoneReady && (
+      {!minimized && view === 'dial' && (
         <>
+          <div className="softphone-tabs" role="tablist" aria-label="Softphone">
+            {tabs.map(([key, content]) => (
+              <button
+                key={key}
+                role="tab"
+                aria-selected={tab === key}
+                className={`softphone-tab${tab === key ? ' active' : ''}${key === 'dialer' && (wrapUp || inCall) ? ' attention' : ''}`}
+                onClick={() => setTab(key)}
+              >
+                {content}
+              </button>
+            ))}
+          </div>
+
           {errorText && <div className="softphone-sms-msg error">{errorText}</div>}
           {flash && <div className="softphone-sms-msg">{flash}</div>}
 
-          {inCall ? (
-            <div className={`softphone-call-banner ${status}`}>
-              <div className="softphone-call-banner-top">
-                <span className="softphone-call-timer"><Clock size={12} />{formatDuration(talkDuration)}</span>
-              </div>
-              <div className="softphone-call-number">{remoteParty || 'Unknown'}</div>
-              <div className="softphone-call-status-line">
-                <span className={`softphone-status-dot${status === 'ringing' ? ' pulsing' : ''}`} style={{ background: STATUS_COLOR[status] }} />
-                <span className="softphone-call-status-text">
-                  {status === 'incoming' ? 'Incoming — answer on your phone' : `${label} — talk on your phone`}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="softphone-ready-row">
-              <span className="softphone-status-dot" style={{ background: STATUS_COLOR.idle }} />
-              <span className="softphone-ready-text">{phoneReady ? 'Ready to dial' : 'Phone not set up'}</span>
-              {remoteParty && <span className="softphone-last-number"><User size={11} /> {remoteParty}</span>}
+          {/* Queue: kept mounted (hidden) so it can move on after a call from any tab. */}
+          {children && <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue'}>{children}</div>}
+
+          {tab === 'dialer' && (
+            <div className="softphone-tabbody">
+              {notSetUp && (
+                <div className="softphone-setup-empty">
+                  <span className="softphone-setup-empty-icon"><Phone size={22} /></span>
+                  <p><strong>Connect your phone to start calling</strong></p>
+                  <ol className="softphone-setup-steps">
+                    <li>Open the Call Gateway app on your phone</li>
+                    <li>Join the office Wi-Fi</li>
+                    <li>Enter the address and login shown in the app</li>
+                  </ol>
+                  <button className="btn btn-primary" onClick={() => setView('settings')}>Set up phone</button>
+                </div>
+              )}
+
+              {phoneReady && wrapUp && (
+                <div className="softphone-wrapup">
+                  <div className="softphone-wrapup-who">
+                    <strong>{(callLead && callLead.name) || wrapUp.number}</strong>
+                    <span><span className="mono">{wrapUp.number}</span> · Row {wrapUp.row + 1} · {wrapUp.talk > 0 ? `talked ${formatDuration(wrapUp.talk)}` : 'not answered'}</span>
+                  </div>
+                  <div className="softphone-wrapup-head">
+                    <strong>{wrapUpFields.length ? 'Finish this call' : 'How did the call go?'}</strong>
+                    {(!wrapUpFields.length || outcomeCol) && <span className="softphone-required">Result required</span>}
+                  </div>
+                  {wrapUpFields.length > 0 ? (
+                    <div className="softphone-wrapup-fields">
+                      {wrapUpFields.map((f) => {
+                        const value = f.isOutcome ? result : (fieldValues[f.col] || '');
+                        const setValue = (v) => (f.isOutcome ? setResult(v) : setFieldValues((prev) => ({ ...prev, [f.col]: v })));
+                        return (
+                          <label className="softphone-wrapup-field" key={f.col}>
+                            <span>{f.label}{f.isOutcome && <span className="softphone-required">Required</span>}</span>
+                            {f.options.length > 0 ? (
+                              <select value={value} onChange={(e) => setValue(e.target.value)}>
+                                <option value="">Choose…</option>
+                                {value && !f.options.includes(value) && <option value={value}>{value}</option>}
+                                {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
+                              </select>
+                            ) : (
+                              <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type…" />
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="softphone-results">
+                      {outcomeOptions.map((o) => (
+                        <button key={o} className={`softphone-result${result === o ? ' picked' : ''}`} aria-pressed={result === o} onClick={() => setResult(o)}>{o}</button>
+                      ))}
+                    </div>
+                  )}
+                  {isCallback && (
+                    <div className="softphone-callback-pick">
+                      <span>Callback: when?</span>
+                      <div className="softphone-callback-times">
+                        {callbackChoices.map(([text, when]) => (
+                          <button
+                            key={text}
+                            className={`softphone-chip${callbackAt && callbackAt.getTime() === when.getTime() ? ' picked' : ''}`}
+                            aria-pressed={!!callbackAt && callbackAt.getTime() === when.getTime()}
+                            onClick={() => setCallbackAt(when)}
+                          >{text}</button>
+                        ))}
+                        {onPickCallback && (
+                          <button className="softphone-chip" onClick={() => onPickCallback({ row: wrapUp.row, phone: wrapUp.number })}>Pick…</button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <label className="softphone-notes">
+                    Note (saved with the call)
+                    <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="What was agreed?" />
+                  </label>
+                  <div className="softphone-wrapup-actions">
+                    <button className="softphone-call-btn dial wide" onClick={() => saveResult(true)} disabled={resultMissing || savingResult}>
+                      <Phone size={16} /><span>Save and call next</span>
+                    </button>
+                    <button className="btn btn-secondary" onClick={() => saveResult(false)} disabled={resultMissing || savingResult}>Save and pause</button>
+                  </div>
+                </div>
+              )}
+
+              {phoneReady && !wrapUp && (
+                <>
+                  {inCall ? (
+                    <div className={`softphone-call-banner ${status}`}>
+                      <div className="softphone-call-banner-top">
+                        <span className="softphone-call-timer"><Clock size={12} />{formatDuration(talkDuration)}</span>
+                      </div>
+                      {callLead && callLead.name && <div className="softphone-call-name">{callLead.name}</div>}
+                      <div className="softphone-call-number">{remoteParty || 'Unknown'}</div>
+                      {Number.isInteger(callRow) && <div className="softphone-call-row">Row {callRow + 1}</div>}
+                      <div className="softphone-call-status-line">
+                        <span className={`softphone-status-dot${status === 'ringing' ? ' pulsing' : ''}`} style={{ background: STATUS_COLOR[status] }} />
+                        <span className="softphone-call-status-text">
+                          {status === 'incoming' ? 'Incoming — answer on your phone' : `${STATUS_LABEL[status]} — talk on your phone`}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="softphone-ready-row">
+                      <span className="softphone-status-dot" style={{ background: STATUS_COLOR.idle }} />
+                      <span className="softphone-ready-text">Ready to dial</span>
+                      {remoteParty && <span className="softphone-last-number"><User size={11} /> {remoteParty}</span>}
+                    </div>
+                  )}
+
+                  {inCall && (
+                    <label className="softphone-notes">
+                      Notes while talking
+                      <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Saved with the call" />
+                    </label>
+                  )}
+
+                  {!inCall && (
+                    <div className="softphone-dial-row">
+                      <input
+                        type="tel"
+                        className="softphone-input"
+                        aria-label="Number to call"
+                        value={phoneNumber}
+                        onChange={(e) => setPhoneNumber(e.target.value)}
+                        placeholder="Enter number…"
+                        disabled={status !== 'idle'}
+                      />
+                    </div>
+                  )}
+
+                  {status === 'idle' && (
+                    <Dialpad onKey={(k) => setPhoneNumber((p) => p + k)} onClear={() => setPhoneNumber('')} canClear={!!phoneNumber} />
+                  )}
+
+                  <div className="softphone-controls">
+                    {status === 'idle' && (
+                      <button className="softphone-call-btn dial" onClick={handleDial} disabled={!phoneNumber.trim() || !phoneReady}>
+                        <Phone size={20} /><span>Call</span>
+                      </button>
+                    )}
+                    {inCall && (
+                      <button className="softphone-call-btn hangup" onClick={handleHangup}>
+                        <PhoneOff size={20} /><span>Hang Up</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           )}
 
-          {!inCall && (
-            <div className="softphone-dial-row">
-              <input
-                type="tel"
-                className="softphone-input"
-                value={phoneNumber}
-                onChange={(e) => setPhoneNumber(e.target.value)}
-                placeholder="Enter number…"
-                disabled={status !== 'idle'}
+          {tab === 'history' && (
+            <div className="softphone-tabbody softphone-history">
+              <CallHistory
+                spreadsheetId={spreadsheetId}
+                sheetId={sheetId}
+                rowIndex={selectedRow}
+                token={token}
+                refreshKey={logsVersion}
+                onClose={() => setTab(children ? 'queue' : 'dialer')}
+                onCallback={(number) => {
+                  setTab('dialer');
+                  setPhoneNumber(number);
+                }}
               />
             </div>
           )}
-
-          {status === 'idle' && (
-            <Dialpad onKey={(k) => setPhoneNumber((p) => p + k)} onClear={() => setPhoneNumber('')} canClear={!!phoneNumber} />
-          )}
-
-          <div className="softphone-controls">
-            {status === 'idle' && (
-              <button className="softphone-call-btn dial" onClick={handleDial} disabled={!phoneNumber.trim() || !phoneReady}>
-                <Phone size={20} /><span>Call</span>
-              </button>
-            )}
-            {inCall && (
-              <button className="softphone-call-btn hangup" onClick={handleHangup}>
-                <PhoneOff size={20} /><span>Hang Up</span>
-              </button>
-            )}
-          </div>
-
         </>
-      )}
-
-      {/* Call history drawer: slides out of the panel's right edge. */}
-      {historyOpen && !minimized && (
-        <aside className="softphone-drawer" aria-label="Call history">
-          <CallHistory
-            spreadsheetId={spreadsheetId}
-            sheetId={sheetId}
-            rowIndex={selectedRow}
-            token={token}
-            refreshKey={logsVersion}
-            onClose={() => setHistoryOpen(false)}
-            onCallback={(number) => {
-              setHistoryOpen(false);
-              setView('dial');
-              setPhoneNumber(number);
-            }}
-          />
-        </aside>
       )}
     </div>
   );

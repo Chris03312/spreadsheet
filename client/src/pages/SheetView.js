@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom';
 import DataEditor, { GridCellKind, CompactSelection } from '@glideapps/glide-data-grid';
 import '@glideapps/glide-data-grid/dist/index.css';
-import { ArrowLeft, ListOrdered, CalendarClock, Search, Download, MessageSquare, Clock, History } from 'lucide-react';
+import { ArrowLeft, CalendarClock, Search, Download, MessageSquare, Clock, History } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { connectSocket } from '../lib/socket';
 import { colLabel, cellRef, clockTime, shortDate } from '../lib/format';
@@ -39,6 +39,7 @@ const ADD_ROWS = 1000; // the "Add 1,000 more rows" button at the bottom
 const ROW_HEIGHT = 21;
 const PLAIN_NUMBER = /^-?(?:0|[1-9][0-9]{0,14})(?:[.][0-9]+)?$/;
 // Column names are compared without regard to capitals or spacing.
+const DEFAULT_OUTCOMES = ['Completed', 'Callback', 'No Answer', 'Busy', 'Wrong Number', 'Refused'];
 const headerKey = (v) => String(v ?? '').replace(/[\s ]+/g, ' ').trim().toLowerCase();
 const EMPTY_SELECTION = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
 const CALLED_ROW_THEME = { bgCell: '#e6f4ea' }; // phone cells of rows with call history
@@ -87,7 +88,6 @@ export default function SheetView() {
   const [pendingDial, setPendingDial] = useState(null);
   const [dialRequest, setDialRequest] = useState(null);
   const [lastCallEnded, setLastCallEnded] = useState(null);
-  const [queueOpen, setQueueOpen] = useState(false);
   const [callbacks, setCallbacks] = useState([]);
   const [callbacksOpen, setCallbacksOpen] = useState(false);
   const [callbackSeed, setCallbackSeed] = useState(null);
@@ -476,6 +476,12 @@ export default function SheetView() {
   // Softphone writes dialing/talk/end times and the outcome into the row.
   const onSaveTimeToCell = useCallback((row, col, value) => {
     if (canEdit && row !== null && row !== undefined) writeCells([{ row, col, value }]);
+  }, [canEdit, writeCells]);
+
+  // The end-of-call form fills several mapped columns at once.
+  const onSaveCells = useCallback((row, cells) => {
+    if (!canEdit || row === null || row === undefined || !cells.length) return;
+    writeCells(cells.map(({ col, value }) => ({ row, col, value })));
   }, [canEdit, writeCells]);
 
   // Ctrl+; stamps a short date; Ctrl+Shift+; the current time, only in the
@@ -1001,8 +1007,15 @@ export default function SheetView() {
   })), [size, widths]);
 
   const selectedValue = valueAt(selected.col, selected.row);
-  const dueCallbacks = callbacks.filter((c) => c.status === 'scheduled' && new Date(c.call_at).getTime() <= Date.now()).length;
   const uncalledLeads = leads.filter((l) => !String(l.outcome || '').trim()).length;
+  // Results for the softphone's result step: the admin's dropdown for the
+  // outcome column (Admin -> Dropdowns), else a short default list.
+  const outcomeOptions = useMemo(() => {
+    const fragments = (callColumns && callColumns.outcome) || [];
+    const header = Object.keys(dropdowns).find((h) => fragments.some((f) => h.includes(f)));
+    return header ? dropdowns[header] : DEFAULT_OUTCOMES;
+  }, [dropdowns, callColumns]);
+  const dueCallbacks = callbacks.filter((c) => c.status === 'scheduled' && new Date(c.call_at).getTime() <= Date.now()).length;
 
   return (
     <div className="proto-sheet">
@@ -1032,9 +1045,6 @@ export default function SheetView() {
         <span className="proto-status" role="status">{status}</span>
         <div className="proto-actions">
           {size && <span className="proto-size">{(size.dataRows ?? size.rows).toLocaleString()} rows × {size.cols} columns</span>}
-          <button className={`btn btn-sm ${queueOpen ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setQueueOpen((v) => !v)} title="Calling queue with the next uncalled lead" aria-label="Calling queue">
-            <ListOrdered size={14} /> <span className="btn-label">Queue</span> {uncalledLeads > 0 && <span className="toolbar-badge">{uncalledLeads.toLocaleString()}</span>}
-          </button>
           <button className={`btn btn-sm ${findOpen ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFindOpen((v) => !v)} title="Find in the whole sheet (Ctrl+F)" aria-label="Find">
             <Search size={14} /> <span className="btn-label">Find</span>
           </button>
@@ -1094,16 +1104,24 @@ export default function SheetView() {
         dialRequest={dialRequest}
         dockEl={toolbarDockRef}
         headerByColRef={headerByColRef}
+        headerTextRef={headerTextRef}
+        dropdowns={dropdowns}
         callColumns={callColumns}
         onSaveTimeToCell={onSaveTimeToCell}
+        onSaveCells={onSaveCells}
         onCallEnded={(info) => setLastCallEnded({ ...info, at: Date.now() })}
+        getLead={(row) => leadByRow.get(row)}
+        outcomeOptions={outcomeOptions}
+        queueCount={uncalledLeads}
+        onCallbacksChanged={loadCallbacks}
+        onPickCallback={({ row, phone }) => { setCallbackSeed({ phone, row }); setCallbacksOpen(true); }}
         token={token}
-      />
-
-      {queueOpen && (
+      >
+        {/* One agent console: the calling queue lives under the dialer. */}
         <LeadQueue
-          open={queueOpen}
-          onClose={() => setQueueOpen(false)}
+          open
+          embedded
+          onClose={() => {}}
           leads={leads}
           selectedRow={selectedRowForCall}
           onSelect={selectLead}
@@ -1117,7 +1135,7 @@ export default function SheetView() {
             setCallbacksOpen(true);
           }}
         />
-      )}
+      </Softphone>
 
       {findOpen && base && (
         <ServerFindBar

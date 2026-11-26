@@ -1,12 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ListOrdered, Phone, ChevronRight, X, CalendarPlus, Search, CheckCircle2 } from 'lucide-react';
 
+// "Overdue 12m" / "in 8m" / "4:30 PM" / "Nov 28" for a callback time.
+export function dueLabel(callAt, now = Date.now()) {
+  const t = new Date(callAt).getTime();
+  const mins = Math.round((t - now) / 60000);
+  const span = (m) => (Math.abs(m) >= 60 ? `${Math.floor(Math.abs(m) / 60)}h` : `${Math.abs(m)}m`);
+  if (mins < 0) return { text: `Overdue ${span(mins)}`, overdue: true };
+  if (mins < 60) return { text: `in ${mins}m`, overdue: false };
+  const d = new Date(t);
+  const sameDay = d.toDateString() === new Date(now).toDateString();
+  return { text: sameDay ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }), overdue: false };
+}
+
 // Calling mode: a lead queue that keeps the agent on the next row instead of
 // scrolling a 10,000-row sheet. It reads the current grid snapshot and the
 // saved callbacks, and asks the parent to select/dial a row.
 export default function LeadQueue({
   open, onClose, leads, selectedRow, onSelect, onDial, getOutcome,
   lastCallEnded, onToast, callbacks = [], onScheduleCallback,
+  embedded = false, // inside the softphone panel: no frame, no close button
 }) {
   const [filter, setFilter] = useState('uncalled');
   const [search, setSearch] = useState('');
@@ -28,13 +41,17 @@ export default function LeadQueue({
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return leads.filter((l) => {
+    const list = leads.filter((l) => {
       if (filter === 'mine' && !l.mine) return false;
       if (filter === 'uncalled' && String(l.outcome || '').trim()) return false;
       if (filter === 'callbacks' && !callbackRows.has(l.row)) return false;
       if (q && !`${l.name} ${l.phone} ${l.outcome}`.toLowerCase().includes(q)) return false;
       return true;
     });
+    // Callbacks: soonest (and overdue) first.
+    return filter === 'callbacks'
+      ? list.sort((a, b) => new Date(callbackRows.get(a.row).call_at) - new Date(callbackRows.get(b.row).call_at))
+      : list;
   }, [leads, filter, search, callbackRows]);
 
   const current = leads.find((l) => l.row === selectedRow) || null;
@@ -53,30 +70,33 @@ export default function LeadQueue({
   };
 
   // After a call ends, advance only when the outcome column has a value. The
-  // softphone fills the configured outcome automatically, so a blank result
-  // means the sheet has no outcome mapping and the agent should not lose track.
+  // softphone's result step passes the picked result (and dialNext for
+  // "Save and call next"); without one, wait for the sheet's outcome.
   useEffect(() => {
     if (!lastCallEnded) return undefined;
+    const picked = !!lastCallEnded.outcome;
     const timer = setTimeout(() => {
-      const outcome = String(getOutcome(lastCallEnded.row) || '').trim();
+      const outcome = String(lastCallEnded.outcome || getOutcome(lastCallEnded.row) || '').trim();
       if (!outcome) {
         onToast('Call ended without a result. Fill the call result before the next lead.');
         return;
       }
+      // The lead just called still counts as uncalled until the queue reloads.
       const after = visible.find((l) => l.row > lastCallEnded.row);
-      if (after) selectLead(after);
-      else onToast('No more leads in this filter.');
-    }, 900);
+      if (!after) { onToast('No more leads in this filter.'); return; }
+      selectLead(after);
+      if (lastCallEnded.dialNext) onDial(after);
+    }, picked ? 50 : 900);
     return () => clearTimeout(timer);
   }, [lastCallEnded]); // eslint-disable-line
 
   if (!open) return null;
 
   return (
-    <aside className="lead-queue" aria-label="Lead queue">
+    <aside className={`lead-queue${embedded ? ' embedded' : ''}`} aria-label="Lead queue">
       <div className="lead-queue-head">
         <div className="lead-queue-title"><ListOrdered size={15} /> Calling Queue</div>
-        <button className="softphone-icon-btn" onClick={onClose} title="Close queue"><X size={14} /></button>
+        {!embedded && <button className="softphone-icon-btn" onClick={onClose} title="Close queue"><X size={14} /></button>}
       </div>
 
       <div className="lead-queue-progress">
@@ -165,7 +185,14 @@ export default function LeadQueue({
                   <span className="lead-queue-item-name">{lead.name || '—'}</span>
                   <span className="lead-queue-item-phone">{lead.phone || 'No phone'}</span>
                 </span>
-                {cb && <span className="lead-queue-cb" title={`Callback ${new Date(cb.call_at).toLocaleString()}`}>CB</span>}
+                {cb && (() => {
+                  const due = dueLabel(cb.call_at);
+                  return (
+                    <span className={`lead-queue-cb${due.overdue ? ' overdue' : ''}`} title={`Callback ${new Date(cb.call_at).toLocaleString()}${cb.notes ? ` · ${cb.notes}` : ''}`}>
+                      {filter === 'callbacks' ? due.text : 'CB'}
+                    </span>
+                  );
+                })()}
                 {lead.outcome && <span className="lead-queue-outcome">{lead.outcome}</span>}
               </button>
             );

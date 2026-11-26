@@ -204,7 +204,8 @@ router.put('/me/callgate', authenticate, async (req, res) => {
     const { rows } = await pool.query(
       `UPDATE users SET callgate_url = $1, callgate_user = $2,
               callgate_password = CASE WHEN $3 = '' THEN callgate_password ELSE $3 END
-       WHERE id = $4 RETURNING callgate_url, callgate_user, callgate_password, callgate_hook_token`,
+       WHERE id = $4 RETURNING callgate_url, callgate_user, callgate_password, callgate_hook_token,
+                 COALESCE(NULLIF(full_name, ''), username) AS agent`,
       [url, username, password, req.user.id]
     );
     const me = rows[0];
@@ -212,7 +213,7 @@ router.put('/me/callgate', authenticate, async (req, res) => {
     let webhook = null;
     if (me.callgate_url) {
       webhook = await registerCallgateWebhooks(
-        { url: me.callgate_url, user: me.callgate_user, password: plainPassword || decryptSecret(me.callgate_password) },
+        { url: me.callgate_url, user: me.callgate_user, password: plainPassword || decryptSecret(me.callgate_password), agent: me.agent },
         me.callgate_hook_token
       ).then(() => 'ok', (err) => err.message);
     }
