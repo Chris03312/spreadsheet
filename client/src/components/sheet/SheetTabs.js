@@ -1,11 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, XCircle } from 'lucide-react';
-import { useConfirm, usePrompt } from '../ConfirmDialog';
+import { useConfirm } from '../ConfirmDialog';
 
-// Tabs along the bottom of the grid; editors can add, rename (double-click) and delete.
+// Tabs along the bottom of the grid, like Google Sheets: + adds "Sheet N" at once,
+// double-click renames in place (Enter or click away saves, Esc cancels), × deletes.
 export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, activeSheetId, setActiveSheetId, canEdit, showError }) {
   const confirm = useConfirm();
-  const prompt = usePrompt();
+  const [editingId, setEditingId] = useState(null);
+  const cancelled = useRef(false); // Esc: the blur that follows must not save
   const base = `/api/spreadsheets/${spreadsheetId}/sheets`;
 
   const request = async (url, options, failMsg) => {
@@ -19,30 +21,18 @@ export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, a
   };
 
   const addSheet = async () => {
-    const name = await prompt({
-      title: 'Add sheet',
-      message: 'Give the new tab a name.',
-      inputLabel: 'Sheet name',
-      inputPlaceholder: 'Sheet name',
-      defaultValue: `Sheet ${sheets.length + 1}`,
-      confirmLabel: 'Add sheet',
-    });
-    if (!name || !name.trim()) return;
-    const sheet = await request(base, { method: 'POST', body: JSON.stringify({ name: name.trim() }) }, 'Failed to add sheet.');
+    const taken = new Set(sheets.map((t) => t.name.toLowerCase()));
+    let n = sheets.length + 1;
+    while (taken.has(`sheet ${n}`)) n += 1;
+    const sheet = await request(base, { method: 'POST', body: JSON.stringify({ name: `Sheet ${n}` }) }, 'Failed to add sheet.');
     if (sheet) {
       setSheets((prev) => [...prev, sheet]);
       setActiveSheetId(sheet.id);
     }
   };
 
-  const renameSheet = async (sheet) => {
-    const name = await prompt({
-      title: 'Rename sheet',
-      inputLabel: 'Sheet name',
-      inputPlaceholder: 'Sheet name',
-      defaultValue: sheet.name,
-      confirmLabel: 'Rename',
-    });
+  const renameSheet = async (sheet, name) => {
+    setEditingId(null);
     if (!name || !name.trim() || name.trim() === sheet.name) return;
     const updated = await request(`${base}/${sheet.id}`, { method: 'PUT', body: JSON.stringify({ name: name.trim() }) }, 'Failed to rename sheet.');
     if (updated) setSheets((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
@@ -78,10 +68,31 @@ export default function SheetTabs({ spreadsheetId, headers, sheets, setSheets, a
             key={s.id}
             className={`sheet-tab${s.id === activeSheetId ? ' active' : ''}`}
             onClick={() => setActiveSheetId(s.id)}
-            onDoubleClick={() => canEdit && renameSheet(s)}
+            onDoubleClick={() => canEdit && setEditingId(s.id)}
             title={canEdit ? 'Double-click to rename' : s.name}
           >
-            <span className="sheet-tab-name">{s.name}</span>
+            {editingId === s.id ? (
+              <input
+                className="sheet-tab-input"
+                defaultValue={s.name}
+                aria-label="Sheet name"
+                autoFocus
+                onFocus={(e) => e.target.select()}
+                size={Math.max(4, s.name.length)}
+                maxLength={255}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.target.blur();
+                  if (e.key === 'Escape') { cancelled.current = true; setEditingId(null); }
+                }}
+                onBlur={(e) => {
+                  if (cancelled.current) { cancelled.current = false; return; }
+                  renameSheet(s, e.target.value);
+                }}
+              />
+            ) : (
+              <span className="sheet-tab-name">{s.name}</span>
+            )}
             {canEdit && (
               <button
                 className="sheet-tab-close"

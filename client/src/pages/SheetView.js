@@ -564,6 +564,17 @@ export default function SheetView() {
     setDialRequest({ number: lead.phone, row: lead.row, at: Date.now() });
   }, [goToRow, flash]);
 
+  // The name is an inline field, like Google Sheets: Enter or click away saves,
+  // Esc puts it back. Owners (agents' own files) and admins only; the server checks too.
+  const titleCancelled = useRef(false);
+  const renameSpreadsheet = async (value) => {
+    const name = String(value || '').trim();
+    if (!canManage || !spreadsheet || !name || name === spreadsheet.name) return;
+    const res = await fetch(`/api/spreadsheets/${spreadsheetId}`, { method: 'PUT', headers, body: JSON.stringify({ name }) }).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok) { setSpreadsheet((sp) => ({ ...sp, ...data })); flash('Renamed'); } else flash(data.error || 'Rename failed.');
+  };
+
   // The whole tab, built on the server in the background (never in this tab's memory).
   const download = () => {
     const tab = sheets.find((t) => t.id === sheetId);
@@ -997,7 +1008,27 @@ export default function SheetView() {
     <div className="proto-sheet">
       <div className="proto-topbar">
         <button className="back-btn" onClick={() => navigate('/')} aria-label="Back to spreadsheets"><ArrowLeft size={16} /> <span className="btn-label">Back</span></button>
-        <strong className="proto-title" title={spreadsheet ? spreadsheet.name : ''}>{spreadsheet ? spreadsheet.name : 'Loading…'}</strong>
+        {spreadsheet && canManage ? (
+          <input
+            key={spreadsheet.name} // shows the saved name again after a save or Esc
+            className="proto-title proto-title-input"
+            defaultValue={spreadsheet.name}
+            aria-label="Spreadsheet name"
+            title="Rename"
+            maxLength={255}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') { titleCancelled.current = true; e.currentTarget.value = spreadsheet.name; e.currentTarget.blur(); }
+            }}
+            onBlur={(e) => {
+              if (titleCancelled.current) { titleCancelled.current = false; return; }
+              if (!e.currentTarget.value.trim()) e.currentTarget.value = spreadsheet.name; // never blank
+              renameSpreadsheet(e.currentTarget.value);
+            }}
+          />
+        ) : (
+          <strong className="proto-title" title={spreadsheet ? spreadsheet.name : ''}>{spreadsheet ? spreadsheet.name : 'Loading…'}</strong>
+        )}
         <span className="proto-status" role="status">{status}</span>
         <div className="proto-actions">
           {size && <span className="proto-size">{(size.dataRows ?? size.rows).toLocaleString()} rows × {size.cols} columns</span>}

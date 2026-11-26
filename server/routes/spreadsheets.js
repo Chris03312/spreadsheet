@@ -206,7 +206,10 @@ router.get('/:id/dropdowns', requireSpreadsheetAccess('view'), async (req, res) 
 // another campaign.
 router.put('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
   try {
-    const { name, description, campaign_id } = req.body;
+    const { description, campaign_id } = req.body;
+    // Owners (agents' own files) and admins may rename; a blank name is refused.
+    const name = req.body.name === undefined ? null : String(req.body.name).trim().slice(0, 255);
+    if (name === '') return res.status(400).json({ error: 'The name cannot be empty.' });
     if (campaign_id !== undefined && !isAdmin(req.user)) {
       return res.status(403).json({ error: 'Only an admin can change a spreadsheet\'s campaign.' });
     }

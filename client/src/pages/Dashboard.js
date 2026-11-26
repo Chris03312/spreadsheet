@@ -5,8 +5,8 @@ import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import UploadModal from '../components/dashboard/UploadModal';
 import { startServerJob, onTaskDone } from '../lib/backgroundTasks';
-import { useConfirm } from '../components/ConfirmDialog';
-import { Upload, Plus, Trash2, Copy, Settings, FolderOpen, Search, Loader2 } from 'lucide-react';
+import { useConfirm, usePrompt } from '../components/ConfirmDialog';
+import { Upload, Plus, Trash2, Copy, Settings, FolderOpen, Search, Loader2, Pencil } from 'lucide-react';
 
 function EmptyState({ title, text }) {
   return (
@@ -37,6 +37,7 @@ export default function Dashboard() {
   const [modal, setModal] = useState(null); // 'upload'
   const [creating, setCreating] = useState(false);
   const confirm = useConfirm();
+  const prompt = usePrompt();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [activeTab, setActiveTab] = useState('campaign'); // admin: a campaign name or 'own'
@@ -112,6 +113,24 @@ export default function Dashboard() {
     } else setError('Delete failed.');
   };
 
+  // Agents rename their own files; admins any (the server checks too).
+  const renameSpreadsheet = async (e, sheet) => {
+    e.stopPropagation();
+    const name = await prompt({
+      title: 'Rename spreadsheet',
+      inputLabel: 'Spreadsheet name',
+      defaultValue: sheet.name,
+      confirmLabel: 'Rename',
+    });
+    if (!name || !name.trim() || name.trim() === sheet.name) return;
+    const res = await fetch(`/api/spreadsheets/${sheet.id}`, { method: 'PUT', headers, body: JSON.stringify({ name: name.trim() }) }).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok) {
+      setSpreadsheets((prev) => prev.map((s) => (s.id === sheet.id ? { ...s, ...data } : s)));
+      setSuccess(`Renamed to “${data.name}”.`);
+    } else setError(data.error || 'Rename failed.');
+  };
+
   const duplicateSpreadsheet = async (e, id) => {
     e.stopPropagation();
     const original = spreadsheets.find((s) => s.id === id);
@@ -141,6 +160,11 @@ export default function Dashboard() {
 
   const actions = (sheet) => (
     <div className="file-actions">
+      {(isAdmin || sheet.created_by === user.id) && (
+        <button className="btn btn-sm btn-secondary" onClick={(e) => renameSpreadsheet(e, sheet)} title="Rename" aria-label={`Rename ${sheet.name}`}>
+          <Pencil size={13} />
+        </button>
+      )}
       <button className="btn btn-sm btn-secondary" onClick={(e) => duplicateSpreadsheet(e, sheet.id)} title="Duplicate with all tabs and data" aria-label={`Duplicate ${sheet.name}`}>
         <Copy size={13} />
       </button>

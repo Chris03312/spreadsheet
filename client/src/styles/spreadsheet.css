@@ -892,3 +892,8 @@
   .proto-formatbar > * { flex-shrink: 0; }
   .proto-load-text { display: none; }
 }
+/* Editable names look like text until hovered/focused (Google Sheets style). */
+.proto-title-input { font: inherit; font-weight: 600; font-size: 15px; color: var(--text); border: 1px solid transparent; border-radius: 4px; background: transparent; padding: 2px 6px; margin: 0 -6px; width: min(42ch, 40vw); outline: none; }
+.proto-title-input:hover { border-color: #e2e3e3; }
+.proto-title-input:focus { border-color: #1a73e8; box-shadow: 0 0 0 1px #1a73e8; background: #fff; }
+.sheet-tab-input { font: inherit; font-weight: 600; border: 1px solid #1a73e8; border-radius: 3px; padding: 0 4px; outline: none; min-width: 4ch; }
