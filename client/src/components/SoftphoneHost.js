@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { connectSocket } from '../lib/socket';
 import Softphone from './Softphone';
@@ -12,6 +13,8 @@ const DockContext = createContext(() => {}); // a page header's slot for the min
 
 export function SoftphoneHost({ children }) {
   const { user, token } = useAuth();
+  // Never on the sign-in page (e.g. "Sign in another account" while a session is open).
+  const onLogin = useLocation().pathname.startsWith('/login');
   const [sheetProps, setSheetProps] = useState(null);
   const [pageDock, setPageDock] = useState(null); // the open page's header slot (SoftphoneDock)
   // Its own connection: call events reach every socket of the agent, so this one
@@ -28,7 +31,7 @@ export function SoftphoneHost({ children }) {
     <SheetPropsContext.Provider value={setSheetProps}>
       <DockContext.Provider value={setPageDock}>
         {children}
-        {user && token && !user.must_change_password && (
+        {user && token && !user.must_change_password && !onLogin && (
           // A sheet docks it in its toolbar; other pages in their header.
           <Softphone dockEl={{ current: pageDock }} {...(sheetProps || {})} socket={socket} token={token} />
         )}
