@@ -93,6 +93,14 @@ export default function LeadQueue({
   }, [lastCallEnded]); // eslint-disable-line
 
   if (!open) return null;
+  // An agent with no row of their own in this sheet: nothing to call, nothing else shown.
+  if (ownLeadsOnly && !leads.length) {
+    return (
+      <aside className={`lead-queue${embedded ? ' embedded' : ''}`} aria-label="Lead queue">
+        <div className="lead-queue-empty">No assigned rows.</div>
+      </aside>
+    );
+  }
 
   return (
     <aside className={`lead-queue${embedded ? ' embedded' : ''}`} aria-label="Lead queue">

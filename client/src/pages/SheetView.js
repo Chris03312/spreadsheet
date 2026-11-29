@@ -1241,8 +1241,9 @@ export default function SheetView() {
   })), [size, widths]);
 
   const selectedValue = valueAt(selected.col, selected.row);
-  // Agents' queue holds only their rows (their name in the Agent Name column); the sheet still shows every row.
-  const ownLeadsOnly = access === 'agent';
+  // Agents' queue holds only their rows (their name in the Agent Name column),
+  // also on a spreadsheet they uploaded themselves; the sheet still shows every row.
+  const ownLeadsOnly = !!user && user.role === 'agent';
   const queueLeads = useMemo(() => (ownLeadsOnly ? leads.filter((l) => l.mine) : leads), [ownLeadsOnly, leads]);
   const uncalledLeads = queueLeads.filter((l) => !String(l.outcome || '').trim()).length;
   // Results for the softphone's result step: the admin's dropdown for the
