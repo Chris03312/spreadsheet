@@ -80,6 +80,10 @@ export default function SheetView() {
   const [size, setSize] = useState(null); // { rows, cols }
   // Glide needs the selection held here once onGridSelectionChange is passed.
   const [gridSelection, setGridSelection] = useState(EMPTY_SELECTION);
+  // Copied cells get a dashed outline (like Excel) until Esc or the next edit.
+  const [copiedRegions, setCopiedRegions] = useState(undefined);
+  const selectionRef = useRef(gridSelection);
+  selectionRef.current = gridSelection;
   const selected = gridSelection.current ? { col: gridSelection.current.cell[0], row: gridSelection.current.cell[1] } : { row: 0, col: 0 };
   const [status, setStatus] = useState('');
   const [socket, setSocket] = useState(null);
@@ -541,6 +545,7 @@ export default function SheetView() {
   // Every grid edit (typing one cell, or Delete on a range / whole columns)
   // arrives as one list: saved in one request and undone with one Ctrl+Z.
   const onCellsEdited = useCallback((items) => {
+    setCopiedRegions(undefined);
     if (!canType) return true;
     const cells = items
       .filter((i) => i.value.kind === GridCellKind.Text)
@@ -571,6 +576,7 @@ export default function SheetView() {
   // time columns chosen under Admin → Call Settings (same rules as before).
   const onKeyDown = useCallback((e) => {
     const k = String(e.key).toLowerCase();
+    if (k === 'escape') setCopiedRegions(undefined);
     const arrow = { arrowdown: [0, 1], arrowup: [0, -1], arrowright: [1, 0], arrowleft: [-1, 0] }[k];
     if ((e.ctrlKey || e.metaKey) && arrow) {
       e.cancel();
@@ -610,6 +616,20 @@ export default function SheetView() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Ctrl+C in the grid: outline what was copied (the grid itself does the copying).
+  useEffect(() => {
+    const onCopy = () => {
+      if (!gridBoxRef.current || !gridBoxRef.current.contains(document.activeElement)) return;
+      const { current } = selectionRef.current;
+      if (!current) return;
+      const regions = [current.range, ...(current.rangeStack || [])]
+        .map((range) => ({ color: 'rgba(31, 111, 67, 0.08)', range, style: 'dashed' }));
+      setCopiedRegions(regions);
+    };
+    window.addEventListener('copy', onCopy);
+    return () => window.removeEventListener('copy', onCopy);
   }, []);
 
   // ---- Selection, queue, softphone ----
@@ -1481,6 +1501,7 @@ export default function SheetView() {
           onColumnResize={onColumnResize}
           drawCell={drawCell}
           onPaste={onPaste}
+          highlightRegions={copiedRegions}
           onCellClicked={([col, row], e) => { if (optionsFor(col, row)) openPicker(col, row, e.bounds); }}
           onCellActivated={([col, row]) => { openPicker(col, row); }}
           onCellContextMenu={([col, row], e) => openMenu(row, col < 0 ? null : col, e)} // col -1: the row number
