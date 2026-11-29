@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { usePaged } from './Pager';
 import { ShieldOff, Plus, Trash2, Loader2 } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
 
 // Admin-managed list of numbers agents may never dial. The server checks it
 // before every CallGate dial, so stale lead lists cannot bypass it.
-export default function DoNotCallSettings({ headers }) {
+export default function DoNotCallSettings({ headers, readOnly }) {
   const confirm = useConfirm();
   const [rows, setRows] = useState([]);
+  const { pageItems, pager } = usePaged(rows);
   const [phone, setPhone] = useState('');
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(true);
@@ -75,7 +77,8 @@ export default function DoNotCallSettings({ headers }) {
         </div>
       </div>
       {error && <div className="error-msg">{error}</div>}
-
+      {readOnly && <div className="readonly-note" role="note">Only the System Administrator can change these settings.</div>}
+      <fieldset className="readonly-fieldset" disabled={readOnly}>
       <form className="settings-card inline-form" onSubmit={add}>
         <div className="form-group">
           <label htmlFor="dnc-phone">Number</label>
@@ -99,7 +102,7 @@ export default function DoNotCallSettings({ headers }) {
           <table className="file-table">
             <thead><tr><th>Number</th><th>Reason</th><th>Added by</th><th aria-label="Actions" /></tr></thead>
             <tbody>
-              {rows.map((r) => (
+              {pageItems.map((r) => (
                 <tr key={r.id}>
                   <td><strong className="tabular">{r.phone}</strong></td>
                   <td className="muted">{r.reason || '—'}</td>
@@ -111,8 +114,10 @@ export default function DoNotCallSettings({ headers }) {
               ))}
             </tbody>
           </table>
+          {pager}
         </div>
       )}
+      </fieldset>
     </>
   );
 }

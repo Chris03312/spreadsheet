@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, CheckCircle2, XCircle, X, Minus } from 'lucide-react';
 import { useAuth } from '../AuthContext';
-import { subscribe, dismissTask, setTokenGetter, downloadJobFile } from '../lib/backgroundTasks';
+import { subscribe, dismissTask, cancelTask, setTokenGetter, downloadJobFile } from '../lib/backgroundTasks';
 
-const AUTO_HIDE_MS = 20000;
+const AUTO_HIDE_MS = 5000;
+const FADE_MS = 400; // matches the .bg-task.leaving transition
 
 // Bottom-left panel for background work (imports, duplicates). Lives at the app
 // root, so it stays visible on every page while people keep working.
@@ -20,12 +21,18 @@ export default function BackgroundTasks() {
     return subscribe(setTasks);
   }, []);
 
-  // Finished tasks tidy themselves away; failures stay until dismissed.
+  // Finished tasks fade away on their own; failures stay until dismissed. One timer
+  // per task, started once, so other tasks' progress updates don't keep resetting it.
+  const hideTimers = useRef({});
+  const [leaving, setLeaving] = useState({});
   useEffect(() => {
-    const timers = tasks
-      .filter((t) => t.status === 'done')
-      .map((t) => setTimeout(() => dismissTask(t.id), AUTO_HIDE_MS));
-    return () => timers.forEach(clearTimeout);
+    tasks.forEach((t) => {
+      if ((t.status !== 'done' && !t.cancelled) || hideTimers.current[t.id]) return;
+      hideTimers.current[t.id] = setTimeout(() => {
+        setLeaving((prev) => ({ ...prev, [t.id]: true }));
+        setTimeout(() => dismissTask(t.id), FADE_MS);
+      }, AUTO_HIDE_MS);
+    });
   }, [tasks]);
 
   // Minimized to a pill so it doesn't cover the page; pops open again when a task finishes.
@@ -52,13 +59,18 @@ export default function BackgroundTasks() {
         <Minus size={14} /> Minimize
       </button>
       {tasks.map((t) => (
-        <div key={t.id} className={`bg-task ${t.status}`}>
+        <div key={t.id} className={`bg-task ${t.status}${leaving[t.id] ? ' leaving' : ''}`}>
           <span className="bg-task-icon">
             {t.status === 'done' ? <CheckCircle2 size={16} /> : t.status === 'failed' ? <XCircle size={16} /> : <Loader2 size={16} className="spin" />}
           </span>
           <div className="bg-task-body">
             <div className="bg-task-label">{t.label}</div>
             <div className="bg-task-message">{t.message}</div>
+            {t.cancellable && t.status !== 'done' && t.status !== 'failed' && (
+              <button className="bg-task-open" onClick={() => cancelTask(t.id)}>
+                Cancel
+              </button>
+            )}
             {t.status === 'done' && t.fileJobId && (
               <button
                 className="bg-task-open"

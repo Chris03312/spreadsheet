@@ -11,7 +11,17 @@ let getToken = () => null;
 const listeners = new Set();
 const doneListeners = new Set();
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) => new Promise((r) => {
+  const t = setTimeout(r, ms);
+  if (signal) signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+});
+const controllers = new Map(); // task id -> AbortController, for tasks started with cancellable
+
+/** Stops a cancellable task: the read or upload in the browser, or the job on the server. */
+export function cancelTask(id) {
+  const c = controllers.get(id);
+  if (c) c.abort();
+}
 
 function emit() {
   listeners.forEach((fn) => fn(tasks));
@@ -56,9 +66,11 @@ export function dismissTask(id) {
  * used anywhere `fetch` is; `onProgress(loaded, total)` fires while bytes go
  * out. fetch() cannot report upload progress, XHR can.
  */
-export function uploadWithProgress(url, { method = 'POST', headers = {}, body, onProgress }) {
+export function uploadWithProgress(url, { method = 'POST', headers = {}, body, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal) signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.onabort = () => reject(new Error('Cancelled.'));
     xhr.open(method, url);
     Object.entries(headers).forEach(([k, v]) => { try { xhr.setRequestHeader(k, v); } catch { /* skipped by the browser */ } });
     if (xhr.upload && onProgress) {
@@ -75,14 +87,18 @@ export function uploadWithProgress(url, { method = 'POST', headers = {}, body, o
 }
 
 /**
- * Starts a server job. `request(onProgress, say)` sends it and returns the fetch
+ * Starts a server job. `request(onProgress, say, signal)` sends it and returns the fetch
  * Response (HTTP 202 with { job }); `describe(result)` words the finished
- * message.
+ * message. `cancellable` shows a Cancel button (cancelTask); `signal` aborts then.
  */
-export function startServerJob({ label, request, describe }) {
+export function startServerJob({ label, request, describe, cancellable = false }) {
   const id = nextId++;
-  tasks = [...tasks, { id, label, status: 'sending', message: 'Sending to the server…' }];
+  const controller = new AbortController();
+  const { signal } = controller;
+  if (cancellable) controllers.set(id, controller);
+  tasks = [...tasks, { id, label, status: 'sending', message: 'Sending to the server…', cancellable }];
   emit();
+  const cancelled = () => Object.assign(new Error('Cancelled.'), { cancelled: true });
 
   (async () => {
     try {
@@ -92,17 +108,22 @@ export function startServerJob({ label, request, describe }) {
           status: 'sending',
           message: pct === null ? 'Sending to the server…' : `Uploading… ${pct}% (${Math.round(loaded / 1048576)} of ${Math.round(total / 1048576)} MB)`,
         });
-      }, (message) => update(id, { status: 'sending', message })); // say(): steps before the upload, e.g. reading the file
+      }, (message) => update(id, { status: 'sending', message }), signal); // say(): steps before the upload, e.g. reading the file
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(res.status === 413 ? 'The file is too large to upload.' : data.error || 'Request failed.');
       let job = data.job;
       let misses = 0;
       while (job.status === 'queued' || job.status === 'running') {
+        if (signal.aborted) {
+          await fetch(`/api/jobs/${job.id}/cancel`, { method: 'POST', headers: { Authorization: `Bearer ${getToken()}` } }).catch(() => {});
+          throw cancelled();
+        }
         update(id, {
           status: job.status,
           message: job.status === 'queued' ? `Waiting to start (#${job.queuePosition || 1} in line)…` : 'Working on it…',
         });
-        await sleep(1500);
+        await sleep(1500, signal);
+        if (signal.aborted) continue; // cancel the job at the top of the loop
         try {
           const r = await fetch(`/api/jobs/${job.id}`, { headers: { Authorization: `Bearer ${getToken()}` } });
           if (r.status === 404) throw Object.assign(new Error('Lost track of this job (the server restarted). Refresh the list to check.'), { final: true });
@@ -128,7 +149,11 @@ export function startServerJob({ label, request, describe }) {
       if (fileJobId) downloadJobFile(fileJobId, job.result.fileName).catch(() => {});
       doneListeners.forEach((fn) => fn(job.result, job.kind));
     } catch (err) {
-      update(id, { status: 'failed', message: err.message || 'Failed.' });
+      const stopped = signal.aborted || err.cancelled;
+      update(id, { status: 'failed', message: stopped ? 'Cancelled.' : err.message || 'Failed.', cancelled: stopped });
+    } finally {
+      controllers.delete(id);
+      update(id, { cancellable: false });
     }
   })();
 }

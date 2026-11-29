@@ -4,3 +4,4 @@ client/build/
 .env
 .claude/
 recordings/
+certs/

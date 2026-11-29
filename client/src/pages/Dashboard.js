@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { SoftphoneDock } from '../components/SoftphoneHost';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
@@ -258,6 +259,7 @@ export default function Dashboard() {
           Spreadsheet
         </div>
         <div className="navbar-right">
+          <SoftphoneDock />
           {isAdmin && (
             <button className="btn btn-sm btn-secondary" onClick={() => navigate('/admin')}>
               <Settings size={14} /> Admin Panel
@@ -282,7 +284,7 @@ export default function Dashboard() {
               <Search size={15} aria-hidden="true" />
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search spreadsheets…" aria-label="Search spreadsheets" />
             </label>
-            {isAdmin && (
+            {isAdmin && (user.can || {}).manage_sheets !== false && (
               <button className="btn btn-secondary" onClick={() => setModal('upload')}>
                 <Upload size={15} /> Upload
               </button>

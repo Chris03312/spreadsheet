@@ -6,6 +6,8 @@ const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
 const adminOnly = requireRole('admin');
+const { requirePrivilege } = require('../lib/privileges');
+const canManageCampaigns = requirePrivilege('manage_campaigns');
 
 const cleanName = (name) => String(name ?? '').trim().slice(0, 100);
 
@@ -24,7 +26,8 @@ router.get('/', async (req, res) => {
               (SELECT COUNT(*) FROM campaign_agents ca WHERE ca.campaign_id = c.id)::int AS agent_count
        FROM campaigns c
        WHERE $1 OR EXISTS (SELECT 1 FROM campaign_agents ca WHERE ca.campaign_id = c.id AND ca.user_id = $2)
-       ORDER BY c.name`,
+       -- Client (first word) then DPD bucket start (first number): MEC 61+ before MEC 121+.
+       ORDER BY lower(split_part(trim(c.name), ' ', 1)), substring(c.name from '[0-9]+')::numeric NULLS FIRST, c.name`,
       [req.user.role === 'admin', req.user.id]
     );
     res.json(result.rows);
@@ -51,8 +54,31 @@ router.get('/:id/agents', adminOnly, async (req, res) => {
   }
 });
 
+// The campaign panel (admin): its spreadsheets (not in Trash) and today's calls.
+router.get('/:id/summary', adminOnly, async (req, res) => {
+  try {
+    const [sheets, calls] = await Promise.all([
+      pool.query(
+        `SELECT s.id, s.name, (SELECT COUNT(*) FROM sheets t WHERE t.spreadsheet_id = s.id)::int AS tab_count
+         FROM spreadsheets s WHERE s.campaign_id = $1 AND s.deleted_at IS NULL ORDER BY s.name`,
+        [req.params.id]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS calls, COUNT(*) FILTER (WHERE l.talk_duration > 0)::int AS answered
+         FROM call_logs l JOIN spreadsheets s ON s.id = l.spreadsheet_id
+         WHERE s.campaign_id = $1 AND l.started_at >= date_trunc('day', NOW())`,
+        [req.params.id]
+      ),
+    ]);
+    res.json({ spreadsheets: sheets.rows, callsToday: calls.rows[0].calls, answeredToday: calls.rows[0].answered });
+  } catch (err) {
+    console.error('Campaign summary error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
 // Replace a campaign's agent list (admin). Body: { user_ids: [..] }
-router.put('/:id/agents', adminOnly, async (req, res) => {
+router.put('/:id/agents', adminOnly, canManageCampaigns, async (req, res) => {
   const ids = Array.isArray(req.body.user_ids) ? [...new Set(req.body.user_ids.map(Number).filter(Number.isInteger))] : null;
   if (!ids) return res.status(400).json({ error: 'user_ids array is required.' });
   const client = await pool.connect();
@@ -76,7 +102,7 @@ router.put('/:id/agents', adminOnly, async (req, res) => {
   }
 });
 
-router.post('/', adminOnly, async (req, res) => {
+router.post('/', adminOnly, canManageCampaigns, async (req, res) => {
   const name = cleanName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Campaign name is required.' });
   try {
@@ -93,7 +119,7 @@ router.post('/', adminOnly, async (req, res) => {
 });
 
 // Rename; the campaign's compiled sheet is renamed to match.
-router.put('/:id', adminOnly, async (req, res) => {
+router.put('/:id', adminOnly, canManageCampaigns, async (req, res) => {
   const name = cleanName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Campaign name is required.' });
   const client = await pool.connect();
@@ -125,7 +151,7 @@ router.put('/:id', adminOnly, async (req, res) => {
 
 // Only campaigns no spreadsheet uses can be deleted (the FK is ON DELETE RESTRICT);
 // its dropdown options go with it.
-router.delete('/:id', adminOnly, async (req, res) => {
+router.delete('/:id', adminOnly, canManageCampaigns, async (req, res) => {
   try {
     const result = await pool.query('DELETE FROM campaigns WHERE id = $1', [req.params.id]);
     if (result.rowCount === 0) return res.status(404).json({ error: 'Campaign not found.' });

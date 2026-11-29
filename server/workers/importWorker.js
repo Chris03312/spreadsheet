@@ -12,6 +12,22 @@ const { logActivity } = require('../lib/cells');
 
 const fail = (message) => Object.assign(new Error(message), { expose: true });
 
+// Per-row foreign-key checks are ~60% of a big import's insert time. Every row
+// here points at the spreadsheet and sheets this same transaction creates and
+// at the importing user, so the checks can't fail; skip them for this
+// transaction only. Needs superuser or (PG15+) as postgres:
+//   GRANT SET ON PARAMETER session_replication_role TO <db user>;
+// Without that grant the import still works, just with the checks.
+async function skipForeignKeyChecks(client) {
+  await client.query('SAVEPOINT fk');
+  try {
+    await client.query('SET LOCAL session_replication_role = replica');
+    await client.query('RELEASE SAVEPOINT fk');
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT fk');
+  }
+}
+
 async function run() {
   const { buffer, userId, campaignId, phoneFragments } = workerData;
   let body;
@@ -40,6 +56,7 @@ async function run() {
   await client.connect();
   try {
     await client.query('BEGIN');
+    await skipForeignKeyChecks(client);
     const id = await createWithSheets(
       client,
       { name, description, createdBy: userId, campaignId },

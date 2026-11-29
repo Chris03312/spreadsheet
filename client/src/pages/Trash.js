@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { SoftphoneDock } from '../components/SoftphoneHost';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
@@ -89,6 +90,7 @@ export default function Trash() {
           Spreadsheet
         </div>
         <div className="navbar-right">
+          <SoftphoneDock />
           <button className="btn btn-sm btn-secondary" onClick={() => navigate('/')}>
             <ArrowLeft size={14} /> Back to spreadsheets
           </button>

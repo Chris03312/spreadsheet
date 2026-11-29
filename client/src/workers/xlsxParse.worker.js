@@ -1,9 +1,9 @@
-import { parseWorkbookForImport, gzipImportBody } from '../lib/xlsxImport';
+import { parseWorkbooksForImport, gzipImportBody } from '../lib/xlsxImport';
 
 self.onmessage = async (e) => {
-  const { buf, fileName } = e.data;
+  const { files } = e.data;
   try {
-    const result = parseWorkbookForImport(buf, fileName, (current, total, sheetName) => {
+    const result = await parseWorkbooksForImport(files, (current, total, sheetName) => {
       self.postMessage({ type: 'progress', current, total, sheetName });
     });
     // Compress here so the big JSON string never has to be copied to the main

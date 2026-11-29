@@ -38,6 +38,23 @@ export const clockTime = (d = new Date()) =>
 // Short date "MM/DD/YYYY", used by the Ctrl+; shortcut.
 export const shortDate = (d = new Date()) => d.toLocaleDateString('en-US');
 
+// Wrap-up date fields: the picker speaks 2026-11-27, the sheet keeps 11/27/2026 (as Ctrl+; writes).
+export const sheetDate = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  return m ? shortDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : '';
+};
+export const isoDate = (text) => {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text || '');
+  return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : '';
+};
+
+// Compares phone numbers however they're written: 09171234567, +63 917 123 4567
+// and 9171234567 are the same mobile (last 10 digits); short extensions as typed.
+export const phoneKey = (v) => {
+  const d = String(v ?? '').replace(/\D/g, '');
+  return d.length >= 10 ? d.slice(-10) : d;
+};
+
 // Saves a Blob as a file download.
 export function saveBlob(blob, fileName) {
   const url = URL.createObjectURL(blob);

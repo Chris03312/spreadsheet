@@ -37,7 +37,7 @@ export default function AccountMenu() {
   const handleLogout = () => {
     setOpen(false);
     logout();
-    navigate('/login');
+    navigate('/login', { replace: true });
   };
 
   if (!user) return null;
@@ -46,7 +46,7 @@ export default function AccountMenu() {
     <div className="account-menu" ref={menuRef}>
       <button className="account-menu-trigger" onClick={() => setOpen(!open)}>
         <span className="navbar-user">
-          {user.username} <span className={`role-badge role-${user.role}`}>{user.role}</span>
+          {user.username} {user.is_system_admin ? <span className="role-badge role-sysadmin">System Administrator</span> : <span className={`role-badge role-${user.role}`}>{user.role}</span>}
         </span>
         <ChevronDown size={14} />
       </button>

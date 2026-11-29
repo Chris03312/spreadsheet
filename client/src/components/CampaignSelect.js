@@ -26,7 +26,15 @@ export default function CampaignSelect({ headers, value, onChange, required }) {
       <label>Campaign{required ? '' : ' (optional)'}</label>
       <select value={value} onChange={(e) => onChange(e.target.value)} required={required} disabled={!campaigns}>
         <option value="">{!campaigns ? 'Loading…' : required ? 'Choose a campaign…' : 'None — just for me'}</option>
-        {(campaigns || []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        {Object.entries((campaigns || []).reduce((g, c) => {
+          const client = c.name.trim().split(' ')[0].toUpperCase();
+          (g[client] = g[client] || []).push(c);
+          return g;
+        }, {})).map(([client, list]) => (
+          <optgroup key={client} label={client}>
+            {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </optgroup>
+        ))}
       </select>
     </div>
   );

@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { SoftphoneDock } from '../components/SoftphoneHost';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
-import AgentReports from '../components/AgentReports';
 import ExtractReport from '../components/ExtractReport';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
 import UsersTab from '../components/admin/UsersTab';
@@ -18,17 +18,16 @@ import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, 
 
 // Left menu, in groups.
 const TABS = [
-  { key: 'users', label: 'Users', icon: Users, group: 'People' },
-  { key: 'campaigns', label: 'Campaigns', icon: Megaphone, group: 'People' },
+  { key: 'users', label: 'Users', icon: Users, group: 'People', priv: 'manage_users' },
+  { key: 'campaigns', label: 'Campaigns', icon: Megaphone, group: 'People', priv: 'manage_campaigns' },
   { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet, group: 'Data' },
   { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks, group: 'Data' },
   { key: 'calls', label: 'Call Settings', icon: Server, group: 'Calling' },
   { key: 'dnc', label: 'Do Not Call', icon: ShieldOff, group: 'Calling' },
-  { key: 'live', label: 'Live Floor', icon: Radio, group: 'Calling' },
-  { key: 'reports', label: 'Reports', icon: BarChart3, group: 'Insights' },
-  { key: 'activity', label: 'Activity', icon: Activity, group: 'Insights' },
+  { key: 'live', label: 'Live Floor', icon: Radio, group: 'Calling', priv: 'view_reports' },
+  { key: 'reports', label: 'Reports', icon: BarChart3, group: 'Insights', priv: 'view_reports' },
+  { key: 'activity', label: 'Activity', icon: Activity, group: 'Insights', priv: 'view_reports' },
 ];
-const GROUPS = [...new Set(TABS.map((t) => t.group))];
 const TAB_KEY = 'admin-tab';
 
 // Someone counts as "actively editing" for this long after their last change.
@@ -43,14 +42,17 @@ export default function AdminPanel() {
   const [campaigns, setCampaigns] = useState([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [activeTab, setActiveTabState] = useState(() => {
+  const [storedTab, setActiveTabState] = useState(() => {
     try { return sessionStorage.getItem(TAB_KEY) || 'users'; } catch (e) { return 'users'; }
   });
+  // Tabs this admin's privileges allow (Admin → Users → Edit → Privileges).
+  const shownTabs = TABS.filter((t) => !t.priv || (user.can || {})[t.priv] !== false);
+  const GROUPS = [...new Set(shownTabs.map((t) => t.group))];
+  const activeTab = shownTabs.some((t) => t.key === storedTab) ? storedTab : (shownTabs[0] || {}).key;
   const setActiveTab = (key) => {
     setActiveTabState(key);
     try { sessionStorage.setItem(TAB_KEY, key); } catch (e) { /* storage off */ }
   };
-  const [reportView, setReportView] = useState('calls'); // Reports: 'calls' | 'extract'
   const [liveActivity, setLiveActivity] = useState([]); // newest first, max 50
   const [, setTick] = useState(0); // re-evaluates "actively editing" over time
 
@@ -139,6 +141,7 @@ export default function AdminPanel() {
           Spreadsheet
         </div>
         <div className="navbar-right">
+          <SoftphoneDock />
           <button className="btn btn-sm btn-secondary" onClick={() => navigate('/')}>
             <LayoutDashboard size={14} /> Dashboard
           </button>
@@ -152,7 +155,7 @@ export default function AdminPanel() {
             {GROUPS.map((g) => (
               <div key={g} className="admin-nav-group">
                 <div className="admin-nav-title">{g}</div>
-                {TABS.filter((t) => t.group === g).map((t) => (
+                {shownTabs.filter((t) => t.group === g).map((t) => (
                   <button
                     key={t.key}
                     className={`admin-nav-link${activeTab === t.key ? ' active' : ''}`}
@@ -198,15 +201,15 @@ export default function AdminPanel() {
             onOpen={openSheet}
           />
         )}
-        {activeTab === 'dropdowns' && <DropdownsTab headers={headers} />}
+        {activeTab === 'dropdowns' && <DropdownsTab headers={headers} readOnly={!user.is_system_admin} />}
         {activeTab === 'calls' && (
           <div className="admin-tab-body">
-            <CallColumnsSettings headers={headers} />
+            <CallColumnsSettings headers={headers} readOnly={!user.is_system_admin} />
           </div>
         )}
         {activeTab === 'dnc' && (
           <div className="admin-tab-body">
-            <DoNotCallSettings headers={headers} />
+            <DoNotCallSettings headers={headers} readOnly={!user.is_system_admin} />
           </div>
         )}
         {activeTab === 'live' && <LiveFloor headers={headers} />}
@@ -214,16 +217,7 @@ export default function AdminPanel() {
           <div className="admin-tab-body">
             <section className="admin-section">
               <h2>Reports</h2>
-              <div className="dashboard-tabs" role="tablist">
-                <button className={`tab-btn${reportView === 'calls' ? ' active' : ''}`} role="tab" aria-selected={reportView === 'calls'} onClick={() => setReportView('calls')}>Call reports</button>
-                <button className={`tab-btn${reportView === 'extract' ? ' active' : ''}`} role="tab" aria-selected={reportView === 'extract'} onClick={() => setReportView('extract')}>Extract to Excel</button>
-              </div>
-              {reportView === 'calls' ? (
-                <>
-                  <p className="page-subtitle">Answer rates, talk time and campaign activity from saved call logs.</p>
-                  <AgentReports headers={headers} />
-                </>
-              ) : <ExtractReport headers={headers} />}
+              <ExtractReport headers={headers} />
             </section>
           </div>
         )}

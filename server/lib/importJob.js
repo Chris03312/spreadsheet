@@ -7,7 +7,9 @@ const { userError } = require('./jobs');
 
 const WORKER = path.join(__dirname, '..', 'workers', 'importWorker.js');
 
-function runImport(upload, { userId, campaignId, phoneFragments }) {
+// `job` (lib/jobs.js), when given, gets job.cancel: stopping the worker drops its
+// database connection, so Postgres rolls back the half-saved spreadsheet.
+function runImport(upload, { userId, campaignId, phoneFragments }, job) {
   // Transfer the upload to the worker. Copy only when the Buffer is a window
   // into a larger ArrayBuffer (a copy of a big upload is hundreds of MB).
   const ownsBuffer = upload.byteOffset === 0 && upload.byteLength === upload.buffer.byteLength;
@@ -18,6 +20,8 @@ function runImport(upload, { userId, campaignId, phoneFragments }) {
       workerData: { buffer, userId, campaignId, phoneFragments },
       transferList: [buffer],
     });
+    // shortcut: a cancel in the last moment after COMMIT still leaves the spreadsheet saved; fine, it shows in the list.
+    if (job) job.cancel = () => worker.terminate();
     worker.once('message', (msg) => {
       settled = true;
       if (msg.ok) resolve(msg);

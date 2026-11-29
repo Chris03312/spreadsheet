@@ -1,232 +1,253 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Plus, Trash2, Save, Users } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { usePaged } from './Pager';
+import { Plus, Trash2, Save, Users, Search, X } from 'lucide-react';
 import AgentTransfer from './AgentTransfer';
 import { useConfirm } from '../ConfirmDialog';
 
-// Create, rename and delete campaigns, and choose which agents work each one.
+const clientOf = (name) => String(name || '').trim().split(' ')[0].toUpperCase();
+const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+
+// Campaigns: the list on the left (grouped by client), the picked campaign on
+// the right — its numbers, name and agents (transfer lists).
 // Agents see the admin's spreadsheets in their campaigns.
 export default function CampaignsTab({ headers, agents, setError, setSuccess, onChanged }) {
   const confirm = useConfirm();
   const [campaigns, setCampaigns] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [query, setQuery] = useState('');
+  const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
-  const [names, setNames] = useState({}); // id -> name being edited
-  const [openId, setOpenId] = useState(null); // campaign whose agent list is open
-  const [picked, setPicked] = useState(new Set()); // agent ids assigned to openId (unsaved)
-  // Bulk: add or remove the chosen agents on every ticked campaign.
-  const [bulkCampaigns, setBulkCampaigns] = useState(new Set());
-  const [bulkAgents, setBulkAgents] = useState(new Set());
-  const [bulkBusy, setBulkBusy] = useState(false);
-  const flip = (set, id) => { const next = new Set(set); if (next.has(id)) next.delete(id); else next.add(id); return next; };
+  const [selectedId, setSelectedId] = useState(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savedAgents, setSavedAgents] = useState(new Set()); // as on the server
+  const [picked, setPicked] = useState(new Set()); // agent ids in the transfer lists (unsaved)
+  const [summary, setSummary] = useState(null); // { spreadsheets, callsToday, answeredToday }
+  const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/campaigns', { headers });
       const data = await res.json();
       setCampaigns(Array.isArray(data) ? data : []);
-      setNames({});
     } catch (err) {
       setError('Failed to load campaigns.');
+    } finally {
+      setLoaded(true);
     }
   }, [headers, setError]);
 
   useEffect(() => { load(); }, [load]);
 
-  // Runs a request; on success reloads the list and tells the parent.
-  const run = async (url, method, body, successMsg) => {
-    setError('');
-    setSuccess('');
-    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(data.error || 'Something went wrong.');
-      return false;
-    }
-    setSuccess(successMsg);
-    await load();
-    if (onChanged) onChanged();
-    return true;
+  const selected = campaigns.find((c) => c.id === selectedId) || null;
+  // Open the first campaign once the list arrives (or after the open one is deleted).
+  useEffect(() => {
+    if (!selected && campaigns.length) setSelectedId(campaigns[0].id);
+  }, [campaigns, selected]);
+
+  // Loads the open campaign's agents and numbers.
+  const loadSelected = useCallback(async (id) => {
+    setSummary(null);
+    const [a, s] = await Promise.all([
+      fetch(`/api/campaigns/${id}/agents`, { headers }),
+      fetch(`/api/campaigns/${id}/summary`, { headers }),
+    ]);
+    const ids = new Set((a.ok ? await a.json() : []).map((x) => x.id));
+    setSavedAgents(ids);
+    setPicked(ids);
+    setSummary(s.ok ? await s.json() : { spreadsheets: [], callsToday: 0, answeredToday: 0 });
+  }, [headers]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    loadSelected(selectedId).catch(() => setError('Failed to load the campaign.'));
+  }, [selectedId, loadSelected, setError]);
+  useEffect(() => { if (selected) setNameDraft(selected.name); }, [selected && selected.id, selected && selected.name]); // eslint-disable-line
+
+  const nameChanged = !!selected && nameDraft.trim() !== selected.name;
+  const agentsChanged = !sameSet(picked, savedAgents);
+  const dirty = nameChanged || agentsChanged;
+
+  const pick = async (c) => {
+    if (c.id === selectedId) return;
+    if (dirty && !(await confirm({ title: 'Discard changes?', message: `Your changes to “${selected.name}” aren't saved.`, confirmLabel: 'Discard', danger: true }))) return;
+    setSelectedId(c.id);
   };
 
-  const create = (e) => {
+  // Runs a request; false (and the error shown) when it fails.
+  const send = async (url, method, body) => {
+    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { setError(data.error || 'Something went wrong.'); return null; }
+    return data;
+  };
+
+  const create = async (e) => {
     e.preventDefault();
     const name = newName.trim();
     if (!name) return;
-    run('/api/campaigns', 'POST', { name }, `Created campaign "${name}". Now add its agents.`).then((ok) => ok && setNewName(''));
+    setError(''); setSuccess('');
+    const made = await send('/api/campaigns', 'POST', { name });
+    if (!made) return;
+    setSuccess(`Created campaign "${name}". Now add its agents.`);
+    setNewName('');
+    setAdding(false);
+    await load();
+    if (made.id) setSelectedId(made.id);
+    if (onChanged) onChanged();
   };
 
-  const openAgents = async (c) => {
-    if (openId === c.id) {
-      setOpenId(null);
-      return;
-    }
-    const res = await fetch(`/api/campaigns/${c.id}/agents`, { headers });
-    const list = res.ok ? await res.json() : [];
-    setPicked(new Set(list.map((a) => a.id)));
-    setOpenId(c.id);
+  const save = async () => {
+    if (!selected || !dirty || !nameDraft.trim()) return;
+    setSaving(true); setError(''); setSuccess('');
+    let ok = true;
+    if (nameChanged) ok = !!(await send(`/api/campaigns/${selected.id}`, 'PUT', { name: nameDraft.trim() }));
+    if (ok && agentsChanged) ok = !!(await send(`/api/campaigns/${selected.id}/agents`, 'PUT', { user_ids: [...picked] }));
+    setSaving(false);
+    if (ok) setSuccess(`${nameDraft.trim()}: saved · ${picked.size} agent${picked.size === 1 ? '' : 's'}.`);
+    await load();
+    await loadSelected(selected.id);
+    if (onChanged) onChanged();
   };
 
-  const saveAgents = async (c) => {
-    const ok = await run(`/api/campaigns/${c.id}/agents`, 'PUT', { user_ids: [...picked] },
-      `${c.name}: ${picked.size} agent${picked.size === 1 ? '' : 's'} assigned.`);
-    if (ok) setOpenId(null);
+  const discard = () => { if (selected) { setNameDraft(selected.name); setPicked(savedAgents); } };
+
+  const remove = async () => {
+    if (!selected) return;
+    const ok = await confirm({
+      title: 'Delete campaign?',
+      message: `Delete the campaign “${selected.name}” and its dropdown options?`,
+      confirmLabel: 'Delete campaign',
+      danger: true,
+    });
+    if (!ok) return;
+    setError(''); setSuccess('');
+    if (!(await send(`/api/campaigns/${selected.id}`, 'DELETE'))) return;
+    setSuccess(`Deleted campaign "${selected.name}".`);
+    setSelectedId(null);
+    await load();
+    if (onChanged) onChanged();
   };
 
-  const applyBulk = async (mode) => {
-    setBulkBusy(true);
-    setError('');
-    setSuccess('');
-    try {
-      // shortcut: two requests per campaign (fine for tens); add a bulk route if admins edit hundreds at once.
-      for (const id of bulkCampaigns) {
-        const res = await fetch(`/api/campaigns/${id}/agents`, { headers });
-        if (!res.ok) throw new Error('Failed to read a campaign.');
-        const current = new Set((await res.json()).map((a) => a.id));
-        bulkAgents.forEach((a) => (mode === 'add' ? current.add(a) : current.delete(a)));
-        const put = await fetch(`/api/campaigns/${id}/agents`, { method: 'PUT', headers, body: JSON.stringify({ user_ids: [...current] }) });
-        if (!put.ok) throw new Error((await put.json().catch(() => ({}))).error || 'Failed to save a campaign.');
-      }
-      const n = bulkAgents.size;
-      const c = bulkCampaigns.size;
-      setSuccess(`${mode === 'add' ? 'Added' : 'Removed'} ${n} agent${n === 1 ? '' : 's'} ${mode === 'add' ? 'to' : 'from'} ${c} campaign${c === 1 ? '' : 's'}.`);
-      setBulkCampaigns(new Set());
-      setBulkAgents(new Set());
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBulkBusy(false);
-      await load();
-      if (onChanged) onChanged();
-    }
-  };
-  const allTicked = campaigns.length > 0 && campaigns.every((c) => bulkCampaigns.has(c.id));
+  // The list, filtered and grouped by client (first word of the name).
+  const matching = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return campaigns.filter((c) => !q || c.name.toLowerCase().includes(q));
+  }, [campaigns, query]);
+  const { pageItems: pageCampaigns, pager } = usePaged(matching, query.trim());
+  // The page's campaigns, grouped by client.
+  const groups = [];
+  pageCampaigns.forEach((c) => {
+    const client = clientOf(c.name);
+    const last = groups[groups.length - 1];
+    if (last && last.client === client) last.list.push(c);
+    else groups.push({ client, list: [c] });
+  });
+
+  const totalAgents = agents.length;
+  const answerRate = summary && summary.callsToday ? `${Math.round((summary.answeredToday / summary.callsToday) * 100)}%` : '—';
 
   return (
     <div className="admin-tab-body">
-      <section className="admin-section">
-        <div className="admin-page-head">
-          <div>
-            <h2>Campaigns <span className="admin-count">{campaigns.length}</span></h2>
-            <p className="page-subtitle">Group lists and choose which agents work them. Tick campaigns to add or remove agents in bulk.</p>
-          </div>
-          <form onSubmit={create} className="head-form">
-            <input type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="New campaign name" aria-label="New campaign name" maxLength={100} />
-            <button type="submit" className="btn btn-primary" disabled={!newName.trim()}>
-              <Plus size={15} /> New campaign
-            </button>
-          </form>
+      <div className="admin-page-head">
+        <div>
+          <h2>Campaigns <span className="admin-count">{campaigns.length}</span></h2>
+          <p className="page-subtitle">
+            {campaigns.length} campaign{campaigns.length === 1 ? '' : 's'} · {totalAgents} agent{totalAgents === 1 ? '' : 's'} — pick a campaign to rename it, see its numbers and move agents in or out.
+          </p>
         </div>
+      </div>
 
-        {bulkCampaigns.size > 0 && (
-          <div className="bulk-bar bulk-agents" role="region" aria-label="Bulk agent assignment">
-            <strong>{bulkCampaigns.size} campaign{bulkCampaigns.size === 1 ? '' : 's'} selected — choose agents:</strong>
-            <div className="bulk-agent-list">
-              {agents.map((a) => (
-                <label key={a.id}>
-                  <input type="checkbox" checked={bulkAgents.has(a.id)} onChange={() => setBulkAgents((prev) => flip(prev, a.id))} />
-                  {a.full_name || a.username}
+      <div className="campaign-split">
+        <aside className="campaign-list" aria-label="Campaign list">
+          <label className="campaign-search">
+            <Search size={15} aria-hidden="true" />
+            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search campaigns" aria-label="Search campaigns" />
+          </label>
+
+          {adding ? (
+            <form className="campaign-add-form" onSubmit={create}>
+              <input autoFocus type="text" value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="e.g. MPL 240 AND UP" aria-label="New campaign name" maxLength={100} />
+              <button type="submit" className="btn btn-sm btn-primary" disabled={!newName.trim()}>Add</button>
+              <button type="button" className="btn btn-sm btn-secondary" onClick={() => { setAdding(false); setNewName(''); }} aria-label="Cancel"><X size={14} /></button>
+            </form>
+          ) : (
+            <button type="button" className="campaign-add" onClick={() => setAdding(true)}>
+              <span className="campaign-add-icon"><Plus size={15} /></span> Add campaign
+            </button>
+          )}
+
+          {!loaded ? <p className="admin-empty">Loading…</p>
+            : !campaigns.length ? <p className="admin-empty">No campaigns yet.</p>
+              : !groups.length ? <p className="admin-empty">No campaigns match.</p>
+                : groups.map((g) => (
+                  <div key={g.client} className="campaign-group">
+                    <div className="campaign-group-label">{g.client}</div>
+                    {g.list.map((c) => (
+                      <div key={c.id} className="campaign-item-row">
+                        <button type="button" className={`campaign-item${c.id === selectedId ? ' active' : ''}`} aria-current={c.id === selectedId ? 'true' : undefined} onClick={() => pick(c)}>
+                          <span className="campaign-item-avatar">{clientOf(c.name).charAt(0) || '?'}</span>
+                          <span className="campaign-item-text">
+                            <strong>{c.name}</strong>
+                            <span>{c.agent_count} agent{c.agent_count === 1 ? '' : 's'} · {c.spreadsheet_count} spreadsheet{c.spreadsheet_count === 1 ? '' : 's'}</span>
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+          {pager}
+        </aside>
+
+        {selected ? (
+          <section className="campaign-panel" aria-label={`${selected.name} campaign`}>
+            <div className="campaign-stats">
+              <div><span>Spreadsheets</span><strong>{selected.spreadsheet_count}</strong></div>
+              <div><span>Agents</span><strong>{savedAgents.size}</strong></div>
+              <div><span>Calls today</span><strong>{summary ? summary.callsToday : '…'}</strong></div>
+              <div><span>Answer rate today</span><strong>{summary ? answerRate : '…'}</strong></div>
+            </div>
+
+            <div className="campaign-panel-body">
+              <div className="campaign-name-row">
+                <label className="campaign-name-field">
+                  Campaign name
+                  <input type="text" value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} maxLength={100} />
                 </label>
-              ))}
-            </div>
-            <div className="bulk-agent-actions">
-              <button className="btn btn-sm btn-primary" disabled={!bulkAgents.size || bulkBusy} onClick={() => applyBulk('add')}>
-                {bulkBusy ? 'Saving…' : 'Add to selected campaigns'}
-              </button>
-              <button className="btn btn-sm btn-secondary" disabled={!bulkAgents.size || bulkBusy} onClick={() => applyBulk('remove')}>
-                Remove from selected campaigns
-              </button>
-              <button className="btn btn-sm btn-secondary" disabled={bulkBusy} onClick={() => { setBulkCampaigns(new Set()); setBulkAgents(new Set()); }}>
-                Clear
-              </button>
-            </div>
-          </div>
-        )}
+                <p className="admin-cell-muted">Imports and the user import match this name. Renaming keeps every spreadsheet and agent in the campaign.</p>
+              </div>
 
-        {campaigns.length === 0 ? (
-          <p className="admin-empty">No campaigns yet.</p>
+              <div className="campaign-block">
+                <h3><Users size={16} /> Agents in this campaign</h3>
+                <p className="admin-cell-muted">Click to select, Shift-click for a range, double-click to move one. Agents see this campaign's spreadsheets; their queue holds only rows with their name.</p>
+                {agents.length === 0
+                  ? <p className="admin-empty">No agents yet — create them in the Users tab.</p>
+                  : <AgentTransfer agents={agents} assigned={picked} onChange={setPicked} />}
+              </div>
+            </div>
+
+            <div className="campaign-panel-foot">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={remove}
+                disabled={selected.spreadsheet_count > 0}
+                title={selected.spreadsheet_count > 0 ? 'Move or delete its spreadsheets first' : 'Delete campaign'}
+              >
+                <Trash2 size={15} /> Delete campaign
+              </button>
+              <div className="campaign-panel-actions">
+                {dirty && <span className="admin-cell-muted">Unsaved changes</span>}
+                <button type="button" className="btn btn-secondary" onClick={discard} disabled={!dirty || saving}>Discard</button>
+                <button type="button" className="btn btn-primary" onClick={save} disabled={!dirty || saving || !nameDraft.trim()}>
+                  <Save size={15} /> {saving ? 'Saving…' : 'Save changes'}
+                </button>
+              </div>
+            </div>
+          </section>
         ) : (
-          <div className="admin-table-wrap">
-            <table>
-              <thead>
-                <tr><th><input type="checkbox" checked={allTicked} onChange={() => setBulkCampaigns(allTicked ? new Set() : new Set(campaigns.map((c) => c.id)))} aria-label="Select all campaigns" /></th><th>Name</th><th>Spreadsheets</th><th>Agents</th><th>Actions</th></tr>
-              </thead>
-              <tbody>
-                {campaigns.map((c) => {
-                  const editing = names[c.id] !== undefined && names[c.id] !== c.name;
-                  return (
-                    <React.Fragment key={c.id}>
-                      <tr>
-                        <td><input type="checkbox" checked={bulkCampaigns.has(c.id)} onChange={() => setBulkCampaigns((prev) => flip(prev, c.id))} aria-label={`Select ${c.name}`} /></td>
-                        <td>
-                          <input
-                            type="text"
-                            className="dropdown-add-input"
-                            value={names[c.id] ?? c.name}
-                            onChange={(e) => setNames((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                            aria-label={`Name of ${c.name}`}
-                            maxLength={100}
-                          />
-                        </td>
-                        <td className="admin-cell-muted">{c.spreadsheet_count}</td>
-                        <td>
-                          <button className="btn btn-sm btn-secondary" onClick={() => openAgents(c)} aria-expanded={openId === c.id}>
-                            <Users size={13} /> {c.agent_count} agent{c.agent_count === 1 ? '' : 's'}
-                          </button>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: 8 }}>
-                            <button
-                              className="btn btn-sm btn-primary"
-                              disabled={!editing || !String(names[c.id]).trim()}
-                              onClick={() => run(`/api/campaigns/${c.id}`, 'PUT', { name: names[c.id] }, 'Campaign renamed.')}
-                            >
-                              <Save size={13} /> Rename
-                            </button>
-                            <button
-                              className="btn btn-sm btn-danger"
-                              disabled={c.spreadsheet_count > 0}
-                              title={c.spreadsheet_count > 0 ? 'Move or delete its spreadsheets first' : 'Delete campaign'}
-                              onClick={async () => {
-                                const ok = await confirm({
-                                  title: 'Delete campaign?',
-                                  message: `Delete the campaign “${c.name}” and its dropdown options?`,
-                                  confirmLabel: 'Delete campaign',
-                                  danger: true,
-                                });
-                                if (ok) run(`/api/campaigns/${c.id}`, 'DELETE', null, `Deleted campaign "${c.name}".`);
-                              }}
-                            >
-                              <Trash2 size={13} /> Delete
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      {openId === c.id && (
-                        <tr className="campaign-agents-row">
-                          <td colSpan={5}>
-                            {agents.length === 0 ? (
-                              <p className="admin-empty">No agents yet — create them in the Users tab.</p>
-                            ) : (
-                              <>
-                                <AgentTransfer agents={agents} assigned={picked} onChange={setPicked} />
-                                <div className="campaign-agents-actions">
-                                  <button className="btn btn-sm btn-secondary" onClick={() => setOpenId(null)}>Cancel</button>
-                                  <button className="btn btn-sm btn-primary" onClick={() => saveAgents(c)}>
-                                    <Save size={13} /> Save agents ({picked.size})
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          loaded && <section className="campaign-panel campaign-panel-empty"><p className="admin-empty">Add a campaign to get started.</p></section>
         )}
-      </section>
+      </div>
     </div>
   );
 }

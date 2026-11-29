@@ -30,7 +30,7 @@ export default function CommentsModal({ comments, cell, canComment, user, onAdd,
 
         <div className="comment-list">
           {comments.length === 0 && (
-            <p style={{ color: 'var(--text-muted)', fontSize: 13.5, padding: '10px 0' }}>No comments yet.</p>
+            <p style={{ color: 'var(--text-muted)', fontSize: 12.5, padding: '10px 0' }}>No comments yet.</p>
           )}
           {comments.map((c) => (
             <div key={c.id} className="comment-item">

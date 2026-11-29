@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, Loader2, RefreshCw, PhoneIncoming, PhoneOutgoing } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePaged } from './Pager';
+import { Loader2, RefreshCw, PhoneIncoming, PhoneOutgoing, Search } from 'lucide-react';
 import { formatDuration } from '../../lib/format';
 
 const STATUS = {
@@ -14,6 +15,8 @@ export default function LiveFloor({ headers }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [campaign, setCampaign] = useState(''); // '' = all campaigns
 
   const load = useCallback(async () => {
     setError('');
@@ -34,8 +37,14 @@ export default function LiveFloor({ headers }) {
     return () => clearInterval(id);
   }, [load]);
 
-  const agents = (data && data.agents) || [];
+  const allAgents = useMemo(() => (data && data.agents) || [], [data]);
+  const campaignNames = useMemo(() => [...new Set(allAgents.flatMap((a) => a.campaigns || []))].sort(), [allAgents]);
+  // The totals and tiles follow the campaign filter and search.
+  const q = search.trim().toLowerCase();
+  const agents = allAgents.filter((a) => (!campaign || (a.campaigns || []).includes(campaign))
+    && (!q || [a.full_name, a.username].some((v) => (v || '').toLowerCase().includes(q))));
   const active = agents.filter((a) => a.status !== 'idle');
+  const { pageItems: tiles, pager } = usePaged(agents, `${campaign}|${q}`);
   const callsToday = agents.reduce((sum, a) => sum + (a.calls_today || 0), 0);
   const talkToday = agents.reduce((sum, a) => sum + (a.talk_time_today || 0), 0);
 
@@ -53,6 +62,17 @@ export default function LiveFloor({ headers }) {
 
       {error && <div className="error-msg">{error}</div>}
 
+      <div className="admin-filters">
+        <div className="admin-search">
+          <Search size={15} />
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search agent name or username…" aria-label="Search agents" />
+        </div>
+        <select value={campaign} onChange={(e) => setCampaign(e.target.value)} aria-label="Campaign">
+          <option value="">All campaigns</option>
+          {campaignNames.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </div>
+
       <div className="live-summary">
         <div className="live-stat"><span className="live-stat-value">{active.length}</span><span className="live-stat-label">On call now</span></div>
         <div className="live-stat"><span className="live-stat-value">{agents.length}</span><span className="live-stat-label">Agents</span></div>
@@ -63,10 +83,11 @@ export default function LiveFloor({ headers }) {
       {loading && !data ? (
         <div className="goip-status-loading"><Loader2 size={18} className="spin" /> Loading floor…</div>
       ) : agents.length === 0 ? (
-        <div className="goip-updated">No agent accounts yet.</div>
+        <div className="goip-updated">{allAgents.length ? 'No agents match this campaign or search.' : 'No agent accounts yet.'}</div>
       ) : (
+        <div className="live-tiles-wrap">
         <div className="live-tiles">
-          {agents.map((a) => {
+          {tiles.map((a) => {
             const st = STATUS[a.status] || STATUS.idle;
             const call = a.active_call;
             const rate = a.calls_today ? `${Math.round(((a.completed_today || 0) / a.calls_today) * 100)}%` : '—';
@@ -92,6 +113,8 @@ export default function LiveFloor({ headers }) {
               </article>
             );
           })}
+        </div>
+        {pager}
         </div>
       )}
     </div>

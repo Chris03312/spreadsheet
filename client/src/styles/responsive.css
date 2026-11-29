@@ -3,80 +3,80 @@
    ============================================ */
 @media (max-width: 900px) {
   .dashboard {
-    padding: 24px 16px 40px;
+    padding: 21.5px 14.5px 36px;
   }
 
   .admin-panel {
-    padding: 24px 16px 40px;
+    padding: 21.5px 14.5px 36px;
   }
 
   .admin-section {
-    padding: 20px 16px;
+    padding: 18px 14.5px;
   }
 
   .navbar {
-    padding: 0 16px;
+    padding: 0 14.5px;
   }
 
   .spreadsheet-toolbar {
-    padding: 8px 12px;
+    padding: 7px 11px;
     flex-wrap: wrap;
-    row-gap: 8px;
+    row-gap: 7px;
   }
 
   .spreadsheet-formatbar {
-    padding: 6px 12px;
+    padding: 5.5px 11px;
   }
 
   .modal {
-    padding: 24px 18px;
+    padding: 21.5px 16px;
   }
 
   /* Softphone + call history become narrower floating panels */
   .softphone-panel {
-    width: 260px;
+    width: 234px;
   }
 
   .call-history-overlay {
-    width: 320px;
-    right: 12px;
+    width: 288px;
+    right: 11px;
   }
 }
 
 @media (max-width: 600px) {
   .navbar {
     height: auto;
-    min-height: 52px;
-    padding: 10px 12px;
-    gap: 8px;
+    min-height: 47px;
+    padding: 9px 11px;
+    gap: 7px;
   }
 
   .navbar-brand {
-    font-size: 14px;
-    gap: 8px;
+    font-size: 11.5px;
+    gap: 7px;
   }
 
   .navbar-right {
-    gap: 6px;
+    gap: 5.5px;
   }
 
   .navbar-right .btn-secondary {
-    padding: 7px 10px;
-    font-size: 12px;
+    padding: 6.5px 9px;
+    font-size: 10px;
   }
 
   .page-subtitle {
-    font-size: 12px;
+    font-size: 10px;
   }
 
   .dashboard-header {
     flex-direction: column;
     align-items: flex-start;
-    gap: 12px;
+    gap: 11px;
   }
 
   .dashboard-header h1 {
-    font-size: 20px;
+    font-size: 16.5px;
   }
 
   .dashboard-header > div:last-child {
@@ -86,7 +86,7 @@
 
   .dashboard-header > div:last-child .btn {
     flex: 1;
-    min-width: 120px;
+    min-width: 108px;
   }
 
   .dashboard-tabs {
@@ -94,8 +94,8 @@
   }
 
   .tab-btn {
-    padding: 8px 14px;
-    font-size: 12px;
+    padding: 7px 12.5px;
+    font-size: 10px;
   }
 
   .spreadsheet-grid {
@@ -107,11 +107,11 @@
   }
 
   .admin-section {
-    padding: 16px 12px;
+    padding: 14.5px 11px;
   }
 
   .admin-section-title {
-    font-size: 13px;
+    font-size: 11px;
   }
 
   table:not(.htCore) {
@@ -148,16 +148,16 @@
   }
 
   .admin-tab {
-    padding: 9px 14px;
-    font-size: 12px;
+    padding: 8px 12.5px;
+    font-size: 10px;
   }
 
   .admin-stat {
-    padding: 12px;
+    padding: 11px;
   }
 
   .admin-stat-value {
-    font-size: 19px;
+    font-size: 16px;
   }
 
   .bulk-grid {
@@ -187,7 +187,7 @@
   }
 
   .modal-overlay {
-    padding: 12px;
+    padding: 11px;
   }
 
   .modal,
@@ -212,7 +212,7 @@
 
   .assign-row {
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5.5px;
   }
 
   .spreadsheet-toolbar {
@@ -222,21 +222,21 @@
 
   .spreadsheet-toolbar > div {
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 9px;
   }
 
   .online-users {
-    padding: 4px 10px;
+    padding: 3.5px 9px;
   }
 
   .online-users > span {
-    font-size: 11px;
+    font-size: 9px;
   }
 
   .spreadsheet-formatbar {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
+    gap: 7px;
   }
 
   .find-bar {
@@ -250,7 +250,7 @@
 
   .fmt-btn,
   .fmt-color {
-    min-width: 28px;
+    min-width: 25px;
   }
 
   /* Keyboard tip is noise on touch screens; buttons keep their full labels */
@@ -274,10 +274,10 @@
 
   /* Dock softphone + call history as bottom sheets on phones */
   .softphone-panel {
-    left: 8px !important;
-    right: 8px !important;
+    left: 7px !important;
+    right: 7px !important;
     top: auto !important;
-    bottom: 8px !important;
+    bottom: 7px !important;
     width: auto !important;
     max-height: 62vh;
   }
@@ -303,32 +303,32 @@
 
   /* Bigger touch targets */
   .softphone-icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 30.5px;
+    height: 30.5px;
   }
 
   .softphone-minibar-btn {
-    width: 28px;
-    height: 28px;
+    width: 25px;
+    height: 25px;
   }
 
   .call-history-overlay {
-    left: 8px !important;
-    right: 8px !important;
+    left: 7px !important;
+    right: 7px !important;
     top: auto !important;
-    bottom: 8px !important;
+    bottom: 7px !important;
     width: auto !important;
     transform: none !important;
     max-height: 62vh;
   }
 
   .dropdown-column-card {
-    padding: 12px;
+    padding: 11px;
   }
 
   .dropdown-column-header {
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 7px;
   }
 
   .dropdown-add-row {
@@ -336,15 +336,15 @@
   }
 
   .auth-card {
-    padding: 28px 20px;
+    padding: 25px 18px;
   }
 
   .upload-dropzone {
-    padding: 24px 14px;
+    padding: 21.5px 12.5px;
   }
 
   .empty-state {
-    padding: 50px 16px;
+    padding: 45px 14.5px;
   }
 }
 
@@ -366,28 +366,28 @@
    ============================================ */
 .undo-toast {
   position: fixed;
-  bottom: 60px;
+  bottom: 54px;
   left: 50%;
   transform: translateX(-50%);
   background: var(--text);
   color: #fff;
-  padding: 8px 16px;
-  font-size: 12px;
+  padding: 7px 14.5px;
+  font-size: 10px;
   font-weight: 500;
-  border-radius: 20px;
+  border-radius: 18px;
   z-index: 500;
   animation: toastIn 0.15s ease, toastOut 0.15s ease 1.2s forwards;
   pointer-events: none;
 }
 
 @keyframes toastIn {
-  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  from { opacity: 0; transform: translateX(-50%) translateY(7px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
 @keyframes toastOut {
   from { opacity: 1; transform: translateX(-50%) translateY(0); }
-  to { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 0; transform: translateX(-50%) translateY(7px); }
 }
 
 /* Lucide icon spin animation */
@@ -407,7 +407,7 @@
 
 .form-group label svg {
   vertical-align: -2px;
-  margin-right: 4px;
+  margin-right: 3.5px;
   opacity: 0.8;
 }
 

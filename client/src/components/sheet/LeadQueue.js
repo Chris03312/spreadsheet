@@ -20,12 +20,14 @@ export default function LeadQueue({
   open, onClose, leads, selectedRow, onSelect, onDial, getOutcome,
   lastCallEnded, onToast, callbacks = [], onScheduleCallback,
   embedded = false, // inside the softphone panel: no frame, no close button
+  ownLeadsOnly = false, // `leads` are already just the agent's rows (by the Agent Name column)
 }) {
   const [filter, setFilter] = useState('uncalled');
   const [search, setSearch] = useState('');
 
-  // When the sheet says whose row is whose, start on the agent's own rows.
-  const mineCount = leads.filter((l) => l.mine).length;
+  // When the sheet says whose row is whose, start on the agent's own rows
+  // (no "My leads" tab when the queue holds nothing else).
+  const mineCount = ownLeadsOnly ? 0 : leads.filter((l) => l.mine).length;
   const pickedFilter = useRef(false);
   useEffect(() => {
     if (!pickedFilter.current && mineCount > 0) setFilter('mine');
@@ -165,7 +167,7 @@ export default function LeadQueue({
         <div className="lead-queue-empty">
           {filter === 'callbacks' ? 'No scheduled callbacks in this sheet.'
             : filter === 'uncalled' ? 'Every lead has a result.'
-            : filter === 'mine' ? 'No rows in this sheet have your name.'
+            : filter === 'mine' || (ownLeadsOnly && !leads.length) ? 'No assigned rows.'
             : 'No leads match.'}
         </div>
       ) : (

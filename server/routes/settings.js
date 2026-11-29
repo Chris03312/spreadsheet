@@ -1,18 +1,24 @@
 // Softphone column mapping: which spreadsheet columns hold the phone number and
 // which get the dialing/talk/end times and call outcome. Mounted behind `authenticate`.
 const express = require('express');
-const { requireRole } = require('../middleware/auth');
+const { requireRole, requireSystemAdmin } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
-const FIELDS = ['phone', 'dialingTime', 'talkStartTime', 'endTime', 'outcome', 'timeShortcut', 'wrapUp'];
+const FIELDS = ['phone', 'dialingTime', 'ringTime', 'pickupTime', 'talkStartTime', 'endTime', 'dialingRounds', 'outcome', 'timeShortcut', 'wrapUp'];
 // wrapUp: the end-of-call form, exact column names in the order they are asked.
-const DEFAULT_WRAP_UP = ['call disposition', 'call result', 'action', 'vibe remarks', 'party', 'remarks', 'ptp date', 'ptp amount'];
+const DEFAULT_WRAP_UP = ['call result', 'call disposition', 'action', 'viber remarks', 'party', 'remarks', 'ptp date', 'ptp amount'];
+// Columns added after a mapping may already have been saved: used until the admin saves them.
+const DEFAULT_NEW = {
+  ringTime: ['ring time'],
+  pickupTime: ['customer pickup time', 'pickup time'],
+  dialingRounds: ['dialing round'],
+};
 
 router.get('/call-columns', async (req, res) => {
   try {
     const saved = await getSetting('call_columns', {});
-    res.json({ ...saved, wrapUp: Array.isArray(saved.wrapUp) ? saved.wrapUp : DEFAULT_WRAP_UP });
+    res.json({ ...DEFAULT_NEW, ...saved, wrapUp: Array.isArray(saved.wrapUp) ? saved.wrapUp : DEFAULT_WRAP_UP });
   } catch (err) {
     console.error('Load call columns error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -21,7 +27,7 @@ router.get('/call-columns', async (req, res) => {
 
 // Body: { phone: ['phone', 'mobile'], endTime: ['end time'], ... } — lists of
 // header fragments, matched case-insensitively.
-router.put('/call-columns', requireRole('admin'), async (req, res) => {
+router.put('/call-columns', requireRole('admin'), requireSystemAdmin, async (req, res) => {
   try {
     const clean = {};
     for (const f of FIELDS) {
@@ -50,7 +56,7 @@ router.get('/call-rules', async (req, res) => {
   }
 });
 
-router.put('/call-rules', requireRole('admin'), async (req, res) => {
+router.put('/call-rules', requireRole('admin'), requireSystemAdmin, async (req, res) => {
   const minutes = Number(req.body && req.body.dialingTimeWindowMinutes);
   if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
     return res.status(400).json({ error: 'Enter whole minutes from 0 (off) to 1440.' });

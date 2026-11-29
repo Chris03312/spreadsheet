@@ -8,7 +8,7 @@ const { getAccess, canManage } = require('../lib/access');
 async function userFromToken(token) {
   const decoded = jwt.verify(token, process.env.JWT_SECRET);
   const { rows } = await pool.query(
-    'SELECT id, username, full_name, role FROM users WHERE id = $1',
+    'SELECT id, username, full_name, role, privileges, is_system_admin FROM users WHERE id = $1',
     [decoded.id]
   );
   if (!rows[0]) return null;
@@ -47,6 +47,27 @@ function requireRole(...roles) {
   };
 }
 
+// Settings and admin accounts: only the System Administrator may change them
+// (users.is_system_admin; checked in the database, so it applies at once).
+async function isSystemAdminUser(userId) {
+  const { rows } = await pool.query('SELECT is_system_admin FROM users WHERE id = $1', [userId]);
+  return !!(rows[0] && rows[0].is_system_admin);
+}
+
+async function requireSystemAdmin(req, res, next) {
+  try {
+    if (!req.user || !(await isSystemAdminUser(req.user.id))) {
+      return res.status(403).json({ error: 'Only the System Administrator can change these settings.' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+}
+
+// Reading stays open to admins; any change needs the System Administrator.
+const changesNeedSystemAdmin = (req, res, next) => (req.method === 'GET' ? next() : requireSystemAdmin(req, res, next));
+
 // Access to the spreadsheet in req.params.id. level:
 //   'view'   – anyone who can open it (admin, owner, assigned agent)
 //   'manage' – admin or owner (structure, tabs, rename, delete)
@@ -68,4 +89,4 @@ function requireSpreadsheetAccess(level = 'view') {
   };
 }
 
-module.exports = { authenticate, requireRole, requireSpreadsheetAccess, userFromToken };
+module.exports = { authenticate, requireRole, requireSpreadsheetAccess, userFromToken, requireSystemAdmin, changesNeedSystemAdmin, isSystemAdminUser };

@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
+import { usePaged } from './Pager';
 import { ExternalLink } from 'lucide-react';
 
 // Every spreadsheet with who's editing it right now.
 export default function SpreadsheetsTab({ spreadsheets, campaigns, onChangeCampaign, activeEditors, lastActivity, onOpen }) {
   // Bulk edit: tick spreadsheets, pick a campaign, move them all.
   const [picked, setPicked] = useState(() => new Set());
+  const { pageItems, pager } = usePaged(spreadsheets);
   const [target, setTarget] = useState('');
   const [moving, setMoving] = useState(false);
   const movable = spreadsheets.filter((s) => !s.is_compiled); // compiled sheets stay in their campaign
@@ -49,7 +51,7 @@ export default function SpreadsheetsTab({ spreadsheets, campaigns, onChangeCampa
                 <tr><th><input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(movable.map((s) => s.id)))} aria-label="Select all spreadsheets" /></th><th>Name</th><th>Campaign</th><th>Created by</th><th>Last updated</th><th>Status</th><th>Actions</th></tr>
               </thead>
               <tbody>
-                {spreadsheets.map((s) => {
+                {pageItems.map((s) => {
                   const editors = activeEditors(s.id);
                   const last = lastActivity(s.id);
                   return (
@@ -97,6 +99,7 @@ export default function SpreadsheetsTab({ spreadsheets, campaigns, onChangeCampa
                 })}
               </tbody>
             </table>
+            {pager}
           </div>
         )}
       </section>

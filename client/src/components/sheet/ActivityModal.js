@@ -12,7 +12,7 @@ export default function ActivityModal({ spreadsheetId, headers, onClose }) {
       .catch(() => setActivity([]));
   }, [spreadsheetId, headers]);
 
-  const muted = { color: 'var(--text-muted)', fontSize: 13.5 };
+  const muted = { color: 'var(--text-muted)', fontSize: 12.5 };
 
   return (
     <div className="modal-overlay" onClick={onClose}>

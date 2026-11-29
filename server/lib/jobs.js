@@ -28,14 +28,14 @@ function pump() {
     job.status = 'running';
     job.startedAt = Date.now();
     Promise.resolve()
-      .then(job.run)
+      .then(() => job.run(job))
       .then((result) => {
         job.status = 'done';
         job.result = result;
       })
       .catch((err) => {
         job.status = 'failed';
-        job.error = err && err.expose ? err.message : `${job.label} failed. Please try again.`;
+        job.error = job.cancelled ? 'Cancelled.' : err && err.expose ? err.message : `${job.label} failed. Please try again.`;
         console.error(`[Jobs] ${job.kind} ${job.id} failed:`, err && err.message);
       })
       .finally(() => {
@@ -58,7 +58,8 @@ function prune() {
   }
 }
 
-/** Queues `run` (async, returns the result) for `userId`. Returns the job. */
+/** Queues `run(job)` (async, returns the result) for `userId`. Returns the job. A run that can be
+ * stopped sets job.cancel = () => {...} and then rejects. */
 function startJob(userId, kind, label, run) {
   prune();
   const job = {
@@ -98,4 +99,19 @@ function publicJob(job) {
   };
 }
 
-module.exports = { startJob, getJob, publicJob, userError };
+/** Cancels the caller's queued job, or a running one that can be stopped. Returns false if it can't. */
+function cancelJob(id, userId) {
+  const job = getJob(id, userId);
+  if (!job) return false;
+  if (job.status === 'queued') {
+    queue.splice(queue.indexOf(job), 1);
+    Object.assign(job, { status: 'failed', error: 'Cancelled.', cancelled: true, finishedAt: Date.now(), run: null });
+    return true;
+  }
+  if (job.status !== 'running' || !job.cancel) return false;
+  job.cancelled = true;
+  job.cancel();
+  return true;
+}
+
+module.exports = { startJob, getJob, publicJob, cancelJob, userError };

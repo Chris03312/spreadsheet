@@ -124,6 +124,7 @@ const COL_TABLES = [
   { table: 'cell_comments', col: 'col_index', unique: false, onDelete: 'delete' },
   { table: 'cell_history', col: 'col_index', unique: false, onDelete: 'delete' },
   { table: 'spreadsheet_layouts', col: 'index', unique: true, onDelete: 'delete', extra: "layout_type = 'col_width'" },
+  { table: 'column_styles', col: 'col_index', unique: true, onDelete: 'delete' },
 ];
 
 // Insert (count > 0) or delete (count < 0) columns at `index`, shifting
@@ -180,7 +181,38 @@ function notifyAdmins(req, payload) {
   });
 }
 
+// Cell formatting beyond bold/italic/colors (cell_styles.extra). Only known
+// attributes with sane values are kept; null when there is none.
+//   ff font, fs size, un underline, cl strikethrough, ht/vt alignment,
+//   tb wrap, tr rotation, ct number format { fa, t }, v raw value of a
+//   formatted number (so formulas still add it up after a reload).
+function cleanExtra(extra) {
+  if (!extra || typeof extra !== 'object') return null;
+  const out = {};
+  const int = (v, min, max) => (Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max ? Number(v) : undefined);
+  if (typeof extra.ff === 'string' || typeof extra.ff === 'number') out.ff = String(extra.ff).slice(0, 60);
+  if (int(extra.fs, 6, 96) !== undefined) out.fs = int(extra.fs, 6, 96);
+  for (const k of ['un', 'cl']) if (int(extra[k], 0, 1) !== undefined) out[k] = int(extra[k], 0, 1);
+  for (const k of ['ht', 'vt', 'tb']) if (int(extra[k], 0, 2) !== undefined) out[k] = int(extra[k], 0, 2);
+  if (int(extra.tr, 0, 5) !== undefined) out.tr = int(extra.tr, 0, 5);
+  if (extra.ct && typeof extra.ct === 'object' && typeof extra.ct.fa === 'string') {
+    out.ct = { fa: extra.ct.fa.slice(0, 60), t: String(extra.ct.t || 'n').slice(0, 8) };
+  }
+  if (typeof extra.v === 'number' && Number.isFinite(extra.v)) out.v = extra.v;
+  // Borders (imported from Excel): { t, r, b, l: [width 1–3, '#RRGGBB', dashed 0/1] }.
+  if (extra.bd && typeof extra.bd === 'object') {
+    const bd = {};
+    for (const k of ['t', 'r', 'b', 'l']) {
+      const s = extra.bd[k];
+      if (Array.isArray(s) && int(s[0], 1, 3) !== undefined && /^#[0-9a-f]{6}$/i.test(s[1])) bd[k] = [Number(s[0]), s[1], s[2] ? 1 : 0];
+    }
+    if (Object.keys(bd).length) out.bd = bd;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 module.exports = {
+  cleanExtra,
   cellRef,
   logActivity,
   sheetBelongsTo,

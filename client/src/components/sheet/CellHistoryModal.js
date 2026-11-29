@@ -14,7 +14,7 @@ export default function CellHistoryModal({ spreadsheetId, sheetId, cell, cellNam
       .catch(() => { setError('Could not load the history.'); setHistory([]); });
   }, [spreadsheetId, sheetId, cell.row, cell.col, headers]);
 
-  const muted = { color: 'var(--text-muted)', fontSize: 13.5 };
+  const muted = { color: 'var(--text-muted)', fontSize: 12.5 };
   const shown = (v) => (v === null || v === undefined || v === '' ? <em className="cell-history-empty">empty</em> : v);
 
   return (

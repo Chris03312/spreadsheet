@@ -24,18 +24,26 @@ function splitSheet(sheet, maxRows) {
   const maxRow = sheet.cells.reduce((m, c) => Math.max(m, c.row), 0);
   if (maxRow < maxRows) return [sheet];
   const perTab = maxRows - 1;
-  const header = sheet.cells.filter((c) => c.row === 0);
-  const tabs = Array.from({ length: Math.ceil(maxRow / perTab) }, () => [...header]);
-  for (const c of sheet.cells) {
-    if (c.row === 0) continue;
-    const i = Math.floor((c.row - 1) / perTab); // data rows 1..perTab -> tab 0, and so on
-    tabs[i].push({ ...c, row: c.row - i * perTab });
-  }
-  return tabs.map((cells, i) => ({ name: `${sheet.name} (${i + 1})`.slice(0, 255), cells }));
+  const count = Math.ceil(maxRow / perTab);
+  // Cells and their formatting split the same way.
+  const spread = (list) => {
+    const tabs = Array.from({ length: count }, () => list.filter((c) => c.row === 0));
+    for (const c of list) {
+      if (c.row === 0) continue;
+      const i = Math.floor((c.row - 1) / perTab); // data rows 1..perTab -> tab 0, and so on
+      if (i < count) tabs[i].push({ ...c, row: c.row - i * perTab });
+    }
+    return tabs;
+  };
+  const cellTabs = spread(sheet.cells);
+  const styleTabs = spread(sheet.styles || []);
+  return cellTabs.map((cells, i) => ({
+    name: `${sheet.name} (${i + 1})`.slice(0, 255), cells, styles: styleTabs[i], colWidths: sheet.colWidths,
+  }));
 }
 
 /**
- * @param {Array<{name:string, cells:Array<{row:number,col:number,value:string}>}>} sheets
+ * @param {Array<{name:string, cells:Array<{row:number,col:number,value:string}>, styles?:Array, colWidths?:object}>} sheets
  * @param {string[]} phoneFragments – header words for phone columns
  * @param {number} maxRows
  */
@@ -71,7 +79,7 @@ function prepareImportSheets(sheets, phoneFragments = [], maxRows = DEFAULT_MAX_
       }
       return { ...cell, value: normalized };
     });
-    return { name: sheet.name, cells };
+    return { ...sheet, cells }; // keeps styles and colWidths
   });
 
   const expanded = cleaned.flatMap((sheet) => {

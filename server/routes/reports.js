@@ -1,177 +1,73 @@
-// Call statistics for admins: per-agent, per-campaign and the live floor.
+// Admin reports: Extract to Excel, activity and the live floor.
 // Mounted behind authenticate + admin in index.js.
 const express = require('express');
 const pool = require('../db/pool');
+const path = require('path');
+const { Worker } = require('worker_threads');
 const rowOrder = require('../lib/rowOrder');
+const { headerKey, matchingTabs } = require('../lib/extract');
 const { getActiveCalls } = require('../softphone');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
 
-function rangeWhere(query, alias = 'cl') {
-  const where = ['1=1'];
-  const params = [];
-  if (query.from) { params.push(query.from); where.push(`${alias}.ended_at >= $${params.length}::timestamptz`); }
-  if (query.to) { params.push(query.to); where.push(`${alias}.ended_at < ($${params.length}::date + 1)`); }
-  if (query.spreadsheetId) { params.push(Number(query.spreadsheetId)); where.push(`${alias}.spreadsheet_id = $${params.length}`); }
-  return { where, params };
+// ---- Extract to Excel --------------------------------------------------------
+// Rows from the ticked tabs of a campaign's spreadsheets (lib/extract.js). The
+// rows are built in a worker thread with its own memory cap, so a big report
+// never freezes or crashes the server for the agents.
+const MAX_EXTRACTS = 2; // at once
+const EXTRACT_MEMORY_MB = 2048;
+let extractsRunning = 0;
+
+// Resolves with the extract as a JSON string ({ columns, rows }).
+function runExtractWorker(data) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, '..', 'workers', 'extractWorker.js'), {
+      workerData: data,
+      resourceLimits: { maxOldGenerationSizeMb: EXTRACT_MEMORY_MB },
+    });
+    let settled = false;
+    worker.once('message', (msg) => {
+      settled = true;
+      if (msg.ok) resolve(msg.json);
+      else reject(new Error(msg.message));
+    });
+    worker.once('error', (err) => { if (!settled) { settled = true; reject(err); } });
+    worker.once('exit', (code) => { if (!settled) { settled = true; reject(new Error(`Extract worker stopped (code ${code})`)); } });
+  });
 }
 
-async function agentStats(query) {
-  const { where, params } = rangeWhere(query);
-  const result = await pool.query(
-    `SELECT
-       u.id AS user_id,
-       COALESCE(u.username, '(unknown)') AS username,
-       COUNT(cl.id)::int AS total_calls,
-       COALESCE(SUM(CASE WHEN cl.call_state = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed,
-       COALESCE(SUM(CASE WHEN cl.call_state IN ('no_answer','failed','busy') THEN 1 ELSE 0 END), 0)::int AS missed,
-       COALESCE(SUM(CASE WHEN cl.direction = 'outbound' THEN 1 ELSE 0 END), 0)::int AS outbound,
-       COALESCE(SUM(CASE WHEN cl.direction = 'inbound' THEN 1 ELSE 0 END), 0)::int AS inbound,
-       COALESCE(SUM(cl.talk_duration), 0)::int AS talk_time_sec,
-       COALESCE(ROUND(AVG(NULLIF(cl.talk_duration, 0))), 0)::int AS avg_talk_sec,
-       MIN(cl.ended_at) AS first_call,
-       MAX(cl.ended_at) AS last_call
-     FROM call_logs cl
-     LEFT JOIN users u ON cl.user_id = u.id
-     WHERE ${where.join(' AND ')}
-     GROUP BY u.id, u.username
-     ORDER BY total_calls DESC`,
-    params
-  );
-  return result.rows;
-}
+// sheets=1,2,3 limits it to those tabs; uploaded_from/uploaded_to to spreadsheets uploaded those days.
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const extractParams = (q) => {
+  const ids = String(q.sheets || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  return {
+    campaignId: Number(q.campaign_id),
+    sheetIds: ids.length ? ids : null,
+    upFrom: isDay(q.uploaded_from) ? q.uploaded_from : null,
+    upTo: isDay(q.uploaded_to) ? q.uploaded_to : null,
+  };
+};
 
-async function campaignStats(query) {
-  const { where, params } = rangeWhere(query);
-  const result = await pool.query(
-    `SELECT
-       c.id AS campaign_id,
-       COALESCE(c.name, 'No campaign') AS campaign_name,
-       COUNT(cl.id)::int AS total_calls,
-       COALESCE(SUM(CASE WHEN cl.call_state = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed,
-       COALESCE(SUM(CASE WHEN cl.call_state IN ('no_answer','failed','busy') THEN 1 ELSE 0 END), 0)::int AS missed,
-       COALESCE(SUM(cl.talk_duration), 0)::int AS talk_time_sec,
-       COUNT(DISTINCT cl.user_id)::int AS agents,
-       MAX(cl.ended_at) AS last_call
-     FROM call_logs cl
-     LEFT JOIN spreadsheets s ON s.id = cl.spreadsheet_id
-     LEFT JOIN campaigns c ON c.id = s.campaign_id
-     WHERE ${where.join(' AND ')}
-     GROUP BY c.id, c.name
-     ORDER BY total_calls DESC`,
-    params
-  );
-  return result.rows;
-}
-
-function csvCell(v) {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-function csv(rows, columns, fileName, res) {
-  let text = columns.join(',') + '\n';
-  for (const row of rows) text += columns.map((c) => csvCell(row[c])).join(',') + '\n';
-  res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-  res.send(text);
-}
-
-router.get('/agents', async (req, res) => {
-  try {
-    res.json(await agentStats(req.query));
-  } catch (err) {
-    console.error('Error computing agent report:', err.message);
-    res.status(500).json({ error: 'Failed to compute agent report.' });
-  }
-});
-
-router.get('/agents/csv', async (req, res) => {
-  try {
-    const rows = await agentStats(req.query);
-    csv(rows, ['username', 'total_calls', 'completed', 'missed', 'outbound', 'inbound', 'talk_time_sec', 'avg_talk_sec', 'first_call', 'last_call'], 'agent-report.csv', res);
-  } catch (err) {
-    console.error('Error exporting agent report:', err.message);
-    res.status(500).json({ error: 'Failed to export agent report.' });
-  }
-});
-
-router.get('/campaigns', async (req, res) => {
-  try {
-    res.json(await campaignStats(req.query));
-  } catch (err) {
-    console.error('Error computing campaign report:', err.message);
-    res.status(500).json({ error: 'Failed to compute campaign report.' });
-  }
-});
-
-router.get('/campaigns/csv', async (req, res) => {
-  try {
-    const rows = await campaignStats(req.query);
-    csv(rows, ['campaign_name', 'agents', 'total_calls', 'completed', 'missed', 'talk_time_sec', 'last_call'], 'campaign-report.csv', res);
-  } catch (err) {
-    console.error('Error exporting campaign report:', err.message);
-    res.status(500).json({ error: 'Failed to export campaign report.' });
-  }
-});
-
-// ---- Extract (e.g. HARDPHONE) ----------------------------------------------
-// Rows from every tab of every spreadsheet in a campaign whose name contains
-// `match`, keeping only rows with a value in the `require` column, as the
-// chosen columns. Columns are matched by header text, ignoring case and spacing.
-const headerKey = (v) => String(v ?? '').replace(/[\s ]+/g, ' ').trim().toLowerCase();
-const likePattern = (s) => `%${String(s).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-
-// Every cell of the matching spreadsheets' tabs, grouped per tab:
-// [{ spreadsheet, tab, header: Map(col -> text), rows: Map(row -> Map(col -> value)) }].
-async function matchingTabs(campaignId, match) {
-  const { rows: stored } = await pool.query(
-    `SELECT sp.name AS spreadsheet, sh.id AS sheet_id, sh.name AS tab, sh.position,
-            c.row_index, c.col_index, c.value, c.updated_at
-     FROM spreadsheets sp
-     JOIN sheets sh ON sh.spreadsheet_id = sp.id
-     JOIN cells c ON c.sheet_id = sh.id AND c.spreadsheet_id = sp.id
-     WHERE sp.campaign_id = $1 AND sp.name ILIKE $2
-     ORDER BY sp.name, sh.position, c.row_index, c.col_index`,
-    [campaignId, likePattern(match)]
-  );
-  // Cells are stored by row id: put them in screen order (row 0 = the header row).
-  const rows = (await rowOrder.withPositions(stored))
-    .filter((r) => r.row_index >= 0)
-    .sort((a, b) => a.spreadsheet.localeCompare(b.spreadsheet) || a.position - b.position || a.sheet_id - b.sheet_id
-      || a.row_index - b.row_index || a.col_index - b.col_index);
-  const tabs = new Map();
-  for (const r of rows) {
-    if (!tabs.has(r.sheet_id)) tabs.set(r.sheet_id, { spreadsheet: r.spreadsheet, tab: r.tab, header: new Map(), rows: new Map(), at: new Map() });
-    const t = tabs.get(r.sheet_id);
-    if (r.row_index === 0) t.header.set(r.col_index, String(r.value || '').trim());
-    else {
-      if (!t.rows.has(r.row_index)) t.rows.set(r.row_index, new Map());
-      t.rows.get(r.row_index).set(r.col_index, r.value || '');
-      t.at.set(`${r.row_index}:${r.col_index}`, r.updated_at); // for the date range
-    }
-  }
-  return [...tabs.values()];
-}
-
-const extractParams = (q) => ({
-  campaignId: Number(q.campaign_id),
-  match: String(q.match || '').trim(),
-});
-
-// GET ?campaign_id=&match= → the column names found (for the picker).
+// GET ?campaign_id=[&uploaded_from=&uploaded_to=] → the column names found (for the picker) and the
+// spreadsheets with their tabs ({ id, name, tabs: [{ id, name, headers }] }) to pick from.
 router.get('/extract/headers', async (req, res) => {
-  const { campaignId, match } = extractParams(req.query);
-  if (!Number.isInteger(campaignId) || !match) return res.status(400).json({ error: 'Choose a campaign and a name to match.' });
+  const params = extractParams(req.query);
+  if (!Number.isInteger(params.campaignId)) return res.status(400).json({ error: 'Choose a campaign.' });
   try {
-    const tabs = await matchingTabs(campaignId, match);
+    const tabs = await matchingTabs({ ...params, sheetIds: null });
+    const list = new Map();
+    tabs.forEach((t) => {
+      if (!list.has(t.spreadsheetId)) list.set(t.spreadsheetId, { id: t.spreadsheetId, name: t.spreadsheet, tabs: [] });
+      list.get(t.spreadsheetId).tabs.push({ id: t.sheetId, name: t.tab, headers: [...t.header.values()].filter(Boolean) });
+    });
     const seen = new Map(); // key -> first spelling
     tabs.forEach((t) => t.header.forEach((text) => { if (text && !seen.has(headerKey(text))) seen.set(headerKey(text), text); }));
     res.json({
       spreadsheets: new Set(tabs.map((t) => t.spreadsheet)).size,
       tabs: tabs.length,
       headers: [...seen.values()],
+      list: [...list.values()],
     });
   } catch (err) {
     console.error('Extract headers error:', err.message);
@@ -179,40 +75,33 @@ router.get('/extract/headers', async (req, res) => {
   }
 });
 
-// GET ?campaign_id=&match=&require=&columns=a|b|c[&from=YYYY-MM-DD&to=YYYY-MM-DD]
-// → { columns, rows } with Spreadsheet, Tab and Row first. Only rows with a value
+// GET ?campaign_id=&require=&columns=a|b|c[&sheets=1,2][&uploaded_from=&uploaded_to=][&from=YYYY-MM-DD&to=YYYY-MM-DD]
+// → { columns, rows }: only the chosen columns, in that order. Only rows with a value
 // in `require`; with from/to, only rows whose `require` cell was last saved in that range.
 router.get('/extract', async (req, res) => {
-  const { campaignId, match } = extractParams(req.query);
-  const required = headerKey(req.query.require);
+  const params = extractParams(req.query);
   const columns = String(req.query.columns || '').split('|').map((c) => c.trim()).filter(Boolean);
-  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? new Date(`${v}T00:00:00`) : null); // server's local day
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? new Date(`${v}T00:00:00`).getTime() : null); // server's local day
   const from = day(req.query.from);
   const toDay = day(req.query.to);
-  const until = toDay ? new Date(toDay.getTime() + 86400000) : null;
-  if (!Number.isInteger(campaignId) || !match || !required || !columns.length) {
-    return res.status(400).json({ error: 'Choose a campaign, a name to match, a required column and at least one column.' });
+  const until = toDay ? toDay + 86400000 : null;
+  if (!Number.isInteger(params.campaignId) || !headerKey(req.query.require) || !columns.length) {
+    return res.status(400).json({ error: 'Choose a campaign, a required column and at least one column.' });
   }
+  if (extractsRunning >= MAX_EXTRACTS) {
+    return res.status(429).json({ error: 'Other reports are being built right now. Try again in a moment.' });
+  }
+  extractsRunning += 1;
   try {
-    const tabs = await matchingTabs(campaignId, match);
-    const out = [];
-    for (const t of tabs) {
-      const colOf = new Map();
-      t.header.forEach((text, col) => { if (!colOf.has(headerKey(text))) colOf.set(headerKey(text), col); });
-      const requiredCol = colOf.get(required);
-      if (requiredCol === undefined) continue; // this tab has no such column
-      const picked = columns.map((c) => colOf.get(headerKey(c)));
-      t.rows.forEach((cells, row) => {
-        if (!String(cells.get(requiredCol) || '').trim()) return;
-        const at = t.at.get(`${row}:${requiredCol}`);
-        if ((from && !(at >= from)) || (until && !(at < until))) return;
-        out.push([t.spreadsheet, t.tab, row + 1, ...picked.map((col) => (col === undefined ? '' : cells.get(col) || ''))]);
-      });
-    }
-    res.json({ columns: ['Spreadsheet', 'Tab', 'Row', ...columns], rows: out });
+    const json = await runExtractWorker({ params, require: String(req.query.require), columns, from, until });
+    res.type('application/json').send(json);
   } catch (err) {
     console.error('Extract error:', err.message);
-    res.status(500).json({ error: 'Failed to build the extract.' });
+    res.status(500).json({ error: /memory/i.test(err.message)
+      ? 'This report is too big. Tick fewer tabs or columns, or set a date range.'
+      : 'Failed to build the extract.' });
+  } finally {
+    extractsRunning -= 1;
   }
 });
 
@@ -305,7 +194,9 @@ router.get('/live', async (req, res) => {
               COUNT(cl.id)::int AS calls_today,
               COALESCE(SUM(CASE WHEN cl.call_state = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_today,
               COALESCE(SUM(cl.talk_duration), 0)::int AS talk_time_today,
-              MAX(cl.ended_at) AS last_call
+              MAX(cl.ended_at) AS last_call,
+              ARRAY(SELECT c.name FROM campaign_agents ca JOIN campaigns c ON c.id = ca.campaign_id
+                    WHERE ca.user_id = u.id ORDER BY c.name) AS campaigns
        FROM users u
        LEFT JOIN call_logs cl
          ON cl.user_id = u.id AND cl.ended_at >= CURRENT_DATE

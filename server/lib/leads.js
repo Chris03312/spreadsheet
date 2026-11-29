@@ -82,4 +82,22 @@ function isMine(owner, user) {
     .some((n) => owner.includes(n));
 }
 
-module.exports = { headerKey, leadColumns, buildLeads, isMine };
+// Columns the softphone fills: the mapped call columns (times, rounds, outcome)
+// and the end-of-call form's columns, matched to `headers` the way the
+// softphone does. Agents without Edit cells may change only these.
+const SOFTPHONE_FIELDS = ['dialingTime', 'ringTime', 'pickupTime', 'talkStartTime', 'endTime', 'dialingRounds', 'outcome', 'timeShortcut'];
+function softphoneColumns(headers, callColumns = {}) {
+  const cols = new Set();
+  const entries = Object.entries(headers).map(([col, text]) => [Number(col), headerKey(text)]).filter(([, h]) => h);
+  const fragments = SOFTPHONE_FIELDS.flatMap((f) => (Array.isArray(callColumns[f]) ? callColumns[f] : [])).filter(Boolean);
+  entries.forEach(([col, h]) => { if (fragments.some((f) => h.includes(f))) cols.add(col); });
+  (Array.isArray(callColumns.wrapUp) ? callColumns.wrapUp : []).forEach((name) => {
+    const key = headerKey(name);
+    if (!key) return;
+    const hit = entries.find(([, h]) => h === key) || entries.find(([, h]) => h.includes(key) || key.includes(h));
+    if (hit) cols.add(hit[0]);
+  });
+  return cols;
+}
+
+module.exports = { headerKey, leadColumns, buildLeads, isMine, softphoneColumns };

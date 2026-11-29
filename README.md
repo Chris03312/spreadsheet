@@ -205,7 +205,7 @@ Spreadsheet/
 
 ### Admin (all require admin role)
 - `GET /api/dnc` / `POST /api/dnc` / `DELETE /api/dnc/:id` - Do Not Call list
-- `GET /api/reports/agents` / `GET /api/reports/campaigns` / `GET /api/reports/live` - Reports
+- `GET /api/reports/extract` / `GET /api/reports/activity` / `GET /api/reports/live` - Reports
 - `GET /api/spreadsheets/admin/all` - List all spreadsheets
 - `POST /api/spreadsheets/admin/assign` - Assign spreadsheet to user
 - `DELETE /api/spreadsheets/admin/unassign` - Unassign spreadsheet from user

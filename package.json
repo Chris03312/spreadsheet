@@ -7,11 +7,13 @@
     "client": "cd client && cross-env PORT=3000 npm start",
     "dev": "concurrently \"npm run server\" \"npm run client\"",
     "build": "cd client && npm run build",
-    "start": "node server/index.js",
-    "serve": "npm run build && npm start",
+    "start": "node server/supervisor.js",
+    "start:once": "node server/index.js",
+    "tae": "npm run build && npm start",
     "db:setup": "node server/db/setup.js",
     "db:backup": "bash scripts/backup-db.sh",
     "test:smoke": "node server/test/smoke.js",
+    "loadtest": "node scripts/loadtest.js",
     "db:create-admin": "node server/db/create-admin.js"
   },
   "dependencies": {

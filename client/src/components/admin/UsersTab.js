@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { usePaged } from './Pager';
 import { UserPlus, Trash2, Loader2, Search, Save, FileUp, Eye, EyeOff } from 'lucide-react';
 import ImportUsersModal from './ImportUsersModal';
 import { useConfirm } from '../ConfirmDialog';
@@ -7,13 +8,20 @@ const ROLE_OPTIONS = [
   ['agent', 'Agent'],
   ['admin', 'Admin'],
 ];
-const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent' };
+// The switches per role (server: lib/privileges.js).
+const PRIVILEGES = {
+  admin: [['manage_users', 'Manage users', 'Add, edit, import and delete agent accounts'], ['manage_campaigns', 'Manage campaigns', 'Create campaigns and assign agents'], ['manage_sheets', 'Upload & delete sheets', 'Upload, delete, restore and move spreadsheets'], ['view_reports', 'Reports & Activity', 'Reports, Activity and Live Floor']],
+  agent: [['edit_cells', 'Edit cells', 'Off: they only view the sheet; the softphone still fills the row'], ['export', 'Export / download', 'Download the sheet as Excel'], ['insert_delete_rows', 'Insert & delete rows', 'Add or remove rows in a sheet']],
+};
+
+const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent', must_change_password: true };
 
 // Users: title + Add user, filters, table. Creating and editing happen in a
 // modal that stays open while the admin is filling it in.
 export default function UsersTab({ users, setUsers, currentUser, headers, loading, setError, setSuccess }) {
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
+  const [campaignFilter, setCampaignFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [panel, setPanel] = useState(null); // null | 'new' | user id
   const [form, setForm] = useState(EMPTY_FORM);
@@ -21,14 +29,30 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  // The edited agent's current password (System Administrator only): undefined = hidden, null = none kept yet.
+  const [currentPassword, setCurrentPassword] = useState(undefined);
 
   const editing = panel && panel !== 'new' ? users.find((u) => u.id === panel) : null;
   const isMe = editing && editing.id === currentUser.id;
+  // Admin accounts are the System Administrator's to add and change (your own stays yours).
+  const lockedAdmin = editing && !isMe && editing.role === 'admin' && !currentUser.is_system_admin;
+  const roleOptions = currentUser.is_system_admin || (editing && editing.role === 'admin') ? ROLE_OPTIONS : ROLE_OPTIONS.filter(([v]) => v !== 'admin');
   const setField = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
   const openNew = () => { setForm(EMPTY_FORM); setFormError(''); setShowPassword(false); setPanel('new'); };
-  const openEdit = (u) => { setForm({ username: u.username, full_name: u.full_name || '', password: '', role: u.role }); setFormError(''); setShowPassword(false); setPanel(u.id); };
-  const closePanel = () => { setPanel(null); setFormError(''); };
+  const openEdit = (u) => { setForm({ username: u.username, full_name: u.full_name || '', password: '', role: u.role, privileges: { ...(u.can || {}) } }); setFormError(''); setShowPassword(false); setCurrentPassword(undefined); setPanel(u.id); };
+  const closePanel = () => { setPanel(null); setFormError(''); setCurrentPassword(undefined); };
+  const toggleCurrentPassword = async () => {
+    if (currentPassword !== undefined) { setCurrentPassword(undefined); return; }
+    try {
+      const res = await fetch(`/api/auth/users/${editing.id}/password`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load the password.');
+      setCurrentPassword(data.password);
+    } catch (err) {
+      setFormError(err.message);
+    }
+  };
 
   const save = async (e) => {
     e.preventDefault();
@@ -48,6 +72,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
       } else {
         const changes = { full_name: form.full_name.trim(), role: form.role };
         if (form.password) changes.password = form.password;
+        if (currentUser.is_system_admin && !editing.is_system_admin) changes.privileges = form.privileges;
         const res = await fetch(`/api/auth/users/${editing.id}`, { method: 'PUT', headers, body: JSON.stringify(changes) });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to update user.');
@@ -59,6 +84,25 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
       setFormError(err.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const resetPhone = async () => {
+    const ok = await confirm({
+      title: 'Reset phone setup?',
+      message: `Remove ${editing.username}'s phone settings? They will need to set up their phone again before calling.`,
+      confirmLabel: 'Reset phone',
+      danger: true,
+    });
+    if (!ok) return;
+    setFormError('');
+    try {
+      const res = await fetch(`/api/auth/users/${editing.id}/callgate`, { method: 'DELETE', headers });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to reset the phone.');
+      setUsers((prev) => prev.map((x) => (x.id === editing.id ? { ...x, has_phone: false } : x)));
+      setSuccess(`Reset the phone setup of ${editing.username}.`);
+    } catch (err) {
+      setFormError(err.message);
     }
   };
 
@@ -83,8 +127,14 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
   };
 
   const q = search.trim().toLowerCase();
+  const campaignNames = [...new Set(users.flatMap((u) => u.campaigns || []))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   const filtered = users.filter((u) => (!roleFilter || u.role === roleFilter)
+    && (!campaignFilter || (campaignFilter === '__none__'
+      ? u.role === 'agent' && !(u.campaigns && u.campaigns.length)
+      : (u.campaigns || []).includes(campaignFilter)))
     && (!q || [u.username, u.full_name, u.email].some((v) => (v || '').toLowerCase().includes(q))));
+  const { pageItems: shown, pager } = usePaged(filtered, `${q}|${roleFilter}|${campaignFilter}`);
 
   return (
     <div className="admin-tab-body">
@@ -104,11 +154,16 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
           <div className="admin-filters">
             <div className="admin-search">
               <Search size={15} />
-              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name or username…" aria-label="Search users" />
+              <input type="search" value={search} onChange={(e) => { setSearch(e.target.value); }} placeholder="Search name or username…" aria-label="Search users" />
             </div>
-            <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} aria-label="Role">
+            <select value={roleFilter} onChange={(e) => { setRoleFilter(e.target.value); }} aria-label="Role">
               <option value="">All roles</option>
               {ROLE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}s</option>)}
+            </select>
+            <select value={campaignFilter} onChange={(e) => { setCampaignFilter(e.target.value); }} aria-label="Campaign">
+              <option value="">All campaigns</option>
+              {campaignNames.map((n) => <option key={n} value={n}>{n}</option>)}
+              <option value="__none__">No campaign</option>
             </select>
           </div>
 
@@ -121,7 +176,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
               <table className="file-table">
                 <thead><tr><th>Name</th><th>Role</th><th>Campaigns</th><th>Phone</th></tr></thead>
                 <tbody>
-                  {filtered.map((u) => (
+                  {shown.map((u) => (
                     <tr key={u.id} onClick={() => openEdit(u)} className={panel === u.id ? 'is-selected' : ''}>
                       <td>
                         <button className="file-name" onClick={(e) => { e.stopPropagation(); openEdit(u); }}>
@@ -129,13 +184,14 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                         </button>
                         <div className="muted small">{u.username}</div>
                       </td>
-                      <td><span className={`role-badge role-${u.role}`}>{u.role}</span></td>
+                      <td>{u.is_system_admin ? <span className="role-badge role-sysadmin">System Administrator</span> : <span className={`role-badge role-${u.role}`}>{u.role}</span>}</td>
                       <td className="muted">{u.role === 'agent' ? (u.campaigns && u.campaigns.length ? u.campaigns.join(', ') : 'None yet') : 'All'}</td>
                       <td>{u.role === 'agent' ? (u.has_phone ? <span className="pill pill-ok">Set up</span> : <span className="muted">Not set up</span>) : <span className="muted">—</span>}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {pager}
             </div>
           )}
         </div>
@@ -147,6 +203,14 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                 {panel === 'new' ? 'Add user' : `Edit ${editing ? editing.full_name || editing.username : ''}`}
               </h2>
               {formError && <div className="error-msg">{formError}</div>}
+              {editing && !isMe && (editing.is_system_admin || lockedAdmin) ? (
+                <>
+                  <p className="muted">{editing.is_system_admin
+                    ? 'This is the System Administrator, the highest account in the system. Only that account can change itself, and it can\u2019t be deleted.'
+                    : 'Only the System Administrator can change admin accounts.'}</p>
+                  <div className="modal-actions"><button type="button" className="btn btn-secondary" onClick={closePanel}>Close</button></div>
+                </>
+              ) : (
               <form onSubmit={save}>
                 <div className="form-group">
                   <label>Username</label>
@@ -159,9 +223,32 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                 <div className="form-group">
                   <label>Role</label>
                   <select value={form.role} onChange={setField('role')} disabled={isMe}>
-                    {ROLE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    {roleOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                   </select>
                 </div>
+                {editing && currentUser.is_system_admin && editing.role === 'agent' && (
+                  <div className="form-group">
+                    <label>Current password</label>
+                    <div className="password-field">
+                      <input
+                        type="text"
+                        readOnly
+                        value={currentPassword === undefined ? '••••••••' : currentPassword ?? ''}
+                        placeholder="Not available yet: shown after their next password change"
+                      />
+                      <button
+                        type="button"
+                        className="password-toggle"
+                        onClick={toggleCurrentPassword}
+                        aria-label={currentPassword !== undefined ? 'Hide current password' : 'Show current password'}
+                        aria-pressed={currentPassword !== undefined}
+                        title={currentPassword !== undefined ? 'Hide' : 'Show'}
+                      >
+                        {currentPassword !== undefined ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="form-group">
                   <label>{panel === 'new' ? 'Password' : 'New password'}</label>
                   <div className="password-field">
@@ -186,11 +273,36 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                     </button>
                   </div>
                 </div>
+                {panel === 'new' && (
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={form.must_change_password} onChange={(e) => setForm((f) => ({ ...f, must_change_password: e.target.checked }))} />
+                    Change password at first login
+                  </label>
+                )}
+                {editing && currentUser.is_system_admin && !editing.is_system_admin && PRIVILEGES[form.role] && (
+                  <fieldset className="privileges">
+                    <legend>Privileges</legend>
+                    {PRIVILEGES[form.role].map(([key, label, hint]) => (
+                      <label key={key} className="checkbox-row">
+                        <input type="checkbox" checked={form.privileges[key] ?? (form.role === 'admin' || key === 'edit_cells')} onChange={(e) => setForm((f) => ({ ...f, privileges: { ...f.privileges, [key]: e.target.checked } }))} />
+                        <span><strong>{label}</strong> <span className="muted small">{hint}</span></span>
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
                 {editing && editing.role === 'agent' && (
                   <p className="muted small">Campaigns: {editing.campaigns && editing.campaigns.length ? editing.campaigns.join(', ') : 'none'} (change them in Campaigns).</p>
                 )}
+                {editing && editing.role === 'agent' && (
+                  <p className="muted small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    Phone: {editing.has_phone ? 'set up' : 'not set up'}
+                    {editing.has_phone && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={resetPhone}>Reset phone setup</button>
+                    )}
+                  </p>
+                )}
                 <div className="modal-actions">
-                  {editing && !isMe && (
+                  {editing && !isMe && !editing.is_system_admin && (
                     <button type="button" className="btn btn-danger" style={{ marginRight: 'auto' }} onClick={deleteUser}>
                       <Trash2 size={14} /> Delete
                     </button>
@@ -201,6 +313,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
                   </button>
                 </div>
               </form>
+              )}
             </div>
           </div>
         )}
@@ -209,7 +322,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
         <ImportUsersModal
           headers={headers}
           onClose={() => setImporting(false)}
-          onImported={(created) => setUsers((prev) => [...created.map((u) => ({ ...u, campaigns: [], has_phone: false })), ...prev])}
+          onImported={(created) => setUsers((prev) => [...created.map((u) => ({ campaigns: [], has_phone: false, ...u })), ...prev])}
         />
       )}
     </div>

@@ -101,6 +101,8 @@ export function AuthProvider({ children }) {
 
     try {
       const data = await requestRefresh(first.refreshToken);
+      // Logged out while the refresh was on its way: don't bring the session back.
+      if (!stored()) { signOutLocally(); throw Object.assign(new Error('Signed out.'), { status: 401 }); }
       storeSession(username, data);
       setUser(data.user);
       setToken(data.token);
@@ -115,6 +117,7 @@ export function AuthProvider({ children }) {
       }
       try {
         const data = await requestRefresh(newer.refreshToken);
+        if (!stored()) { signOutLocally(); throw Object.assign(new Error('Signed out.'), { status: 401 }); }
         storeSession(username, data);
         setUser(data.user);
         setToken(data.token);
@@ -220,12 +223,28 @@ export function AuthProvider({ children }) {
   }, [activateToken]);
 
   // Keep the switcher menu in sync across tabs without auto-switching users.
+  // Signed out in another tab (the account's session is gone): sign out here too.
+  // A page the browser restores with Back (back/forward cache) is checked the same way.
   useEffect(() => {
-    const onStorage = (e) => {
-      if (e.key === SESSIONS_KEY) setSessions(loadSessions());
+    const dropIfSignedOut = () => {
+      const current = authState.current.user;
+      if (current && !loadSessions()[current.username]) {
+        setUser(null);
+        setToken(null);
+      }
     };
+    const onStorage = (e) => {
+      if (e.key !== SESSIONS_KEY) return;
+      setSessions(loadSessions());
+      dropIfSignedOut();
+    };
+    const onPageShow = (e) => { if (e.persisted) dropIfSignedOut(); };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, []);
 
   const login = async (username, password) => {
@@ -319,9 +338,12 @@ export function AuthProvider({ children }) {
     role: (s && s.role) || 'user',
   }));
 
+  // After the first-sign-in password change (pages/ChangePassword.js).
+  const passwordChanged = () => setUser((u) => (u ? { ...u, must_change_password: false } : u));
+
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, sessions: sessionList, login, logout, switchSession }}
+      value={{ user, token, loading, sessions: sessionList, login, logout, switchSession, passwordChanged }}
     >
       {children}
     </AuthContext.Provider>

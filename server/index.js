@@ -16,6 +16,7 @@ if (!process.env.JWT_SECRET) {
 const { authenticate, requireRole } = require('./middleware/auth');
 const { startScheduler } = require('./scheduler');
 const { startMonitor } = require('./monitor');
+const { startRetention } = require('./retention');
 const { createSocketServer } = require('./socket');
 
 const app = express();
@@ -64,7 +65,7 @@ app.use('/api/dnc', authenticate, requireRole('admin'), require('./routes/dnc'))
 app.use('/api/recordings', authenticate, require('./routes/recordings'));
 app.use('/api/jobs', authenticate, require('./routes/jobs'));
 app.use('/api/campaigns', authenticate, require('./routes/campaigns'));
-app.use('/api/reports', authenticate, requireRole('admin'), require('./routes/reports'));
+app.use('/api/reports', authenticate, requireRole('admin'), require('./lib/privileges').requirePrivilege('view_reports'), require('./routes/reports'));
 
 // The built React app. Deep links like /spreadsheet/12 get index.html;
 // unknown /api paths still 404. Run `npm run build` before starting the server.
@@ -95,9 +96,12 @@ server.listen(PORT, () => {
   if (!hasBuild) {
     console.warn('No client build found. Run "npm run build" to serve the app from this server.');
   }
-  // Start the scheduled-callbacks poller (fires due callback origins).
+  // Callback dialing, monitor and retention. BACKGROUND_TASKS=off for a second
+  // copy of the server (the load test), so callbacks are never dialed twice.
+  if (process.env.BACKGROUND_TASKS === 'off') return;
   startScheduler();
   startMonitor();
+  startRetention();
 });
 
 // Gateway phones can't trust a self-signed HTTPS certificate, so with HTTPS on,

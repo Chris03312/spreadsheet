@@ -9,13 +9,14 @@ const pool = require('../db/pool');
 const { requireSpreadsheetAccess, requireRole } = require('../middleware/auth');
 const {
   cellRef, logActivity, sheetBelongsTo, touchSpreadsheet, upsertCells,
-  shiftSheet, broadcastToSheet, notifyAdmins,
+  shiftSheet, broadcastToSheet, notifyAdmins, cleanExtra,
 } = require('../lib/cells');
 
 const { cached, invalidateSheet } = require('../lib/sheetCache');
 const { canManage: canManageAccess } = require('../lib/access');
 const { applyDialingRule } = require('../lib/dialingRule');
-const { leadColumns, buildLeads, isMine } = require('../lib/leads');
+const { leadColumns, buildLeads, isMine, softphoneColumns } = require('../lib/leads');
+const { can, DENIED } = require('../lib/privileges');
 const rowOrder = require('../lib/rowOrder');
 const { getSetting } = require('../lib/settings');
 const { startJob, publicJob } = require('../lib/jobs');
@@ -52,29 +53,6 @@ async function sheetParam(req, res, next) {
   }
 }
 
-// Why an agent may not change these cells, or null if they may.
-// Agents can't touch the header row.
-// Cell formatting beyond bold/italic/colors, as FortuneSheet stores it. Only
-// known attributes with sane values are kept; null when there is none.
-//   ff font, fs size, un underline, cl strikethrough, ht/vt alignment,
-//   tb wrap, tr rotation, ct number format { fa, t }, v raw value of a
-//   formatted number (so formulas still add it up after a reload).
-function cleanExtra(extra) {
-  if (!extra || typeof extra !== 'object') return null;
-  const out = {};
-  const int = (v, min, max) => (Number.isInteger(Number(v)) && Number(v) >= min && Number(v) <= max ? Number(v) : undefined);
-  if (typeof extra.ff === 'string' || typeof extra.ff === 'number') out.ff = String(extra.ff).slice(0, 60);
-  if (int(extra.fs, 6, 96) !== undefined) out.fs = int(extra.fs, 6, 96);
-  for (const k of ['un', 'cl']) if (int(extra[k], 0, 1) !== undefined) out[k] = int(extra[k], 0, 1);
-  for (const k of ['ht', 'vt', 'tb']) if (int(extra[k], 0, 2) !== undefined) out[k] = int(extra[k], 0, 2);
-  if (int(extra.tr, 0, 5) !== undefined) out.tr = int(extra.tr, 0, 5);
-  if (extra.ct && typeof extra.ct === 'object' && typeof extra.ct.fa === 'string') {
-    out.ct = { fa: extra.ct.fa.slice(0, 60), t: String(extra.ct.t || 'n').slice(0, 8) };
-  }
-  if (typeof extra.v === 'number' && Number.isFinite(extra.v)) out.v = extra.v;
-  return Object.keys(out).length ? out : null;
-}
-
 // Sheet layout keys and who may change them: formatting-like ones by anyone
 // who can edit cells; freeze panes and hidden rows/columns by admins/owners.
 const CONFIG_KEYS = {
@@ -82,6 +60,8 @@ const CONFIG_KEYS = {
   frozen: 'manage', rowhidden: 'manage', colhidden: 'manage',
 };
 
+// Why an agent may not change these cells, or null if they may.
+// Agents can't touch the header row.
 function agentEditError(req, cells) {
   if (req.spreadsheetAccess !== 'agent') return null;
   return cells.some((c) => Number(c.row_index) === 0) ? 'The header row can only be changed by an admin.' : null;
@@ -200,7 +180,13 @@ router.delete('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) =>
 router.get('/:id/sheets/:sheetId/config', canView, sheetParam, async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT config FROM sheet_config WHERE sheet_id = $1 AND spreadsheet_id = $2', [req.params.sheetId, req.params.id]);
-    res.json(rows.length ? rows[0].config : {});
+    const config = rows.length ? rows[0].config : {};
+    // Imported merged cells are stored by row id: send them as rows on screen.
+    if (Array.isArray(config.merges)) {
+      config.merges = (await toPositions(req.params.sheetId, config.merges.map((m) => ({ ...m, row: m.r }))))
+        .map(({ row, c, rs, cs }) => ({ r: row, c, rs, cs }));
+    }
+    res.json(config);
   } catch (err) {
     console.error('Load sheet config error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -462,8 +448,8 @@ router.get('/:id/sheets/:sheetId/search', canView, sheetParam, async (req, res) 
 // Download the tab as .xlsx: built in the background on a worker thread
 // (lib/exportJob.js); the browser polls the job and fetches GET /api/jobs/:id/file.
 router.post('/:id/sheets/:sheetId/export', canView, sheetParam, async (req, res) => {
-  // Agents may not download campaign files (owners and admins can).
-  if (req.spreadsheetAccess === 'agent') return res.status(403).json({ error: 'Agents cannot download campaign files.' });
+  // Agents download campaign files only with the Export privilege (owners and admins can).
+  if (req.spreadsheetAccess === 'agent' && !can(req.user, 'export')) return res.status(403).json({ error: DENIED.export });
   try {
     const { rows: [info] } = await pool.query(
       `SELECT s.name AS sheet_name, sp.name AS spreadsheet_name
@@ -493,6 +479,16 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
   }
   const denied = agentEditError(req, cells);
   if (denied) return { status: 403, body: { error: denied } };
+  // Agents without Edit cells: only the columns the softphone fills.
+  if (req.spreadsheetAccess === 'agent' && !can(req.user, 'edit_cells')) {
+    const order = await rowOrder.getOrder(req.params.sheetId);
+    const header = (await client.query(
+      'SELECT col_index, value FROM cells WHERE spreadsheet_id = $1 AND sheet_id = $2 AND row_index = $3',
+      [req.params.id, req.params.sheetId, order.rids.length ? order.rids[0] : -1]
+    )).rows;
+    const allowed = softphoneColumns(Object.fromEntries(header.map((c) => [c.col_index, c.value])), await getSetting('call_columns', {}).catch(() => ({})));
+    if (cells.some((c) => !allowed.has(Number(c.col_index)))) return { status: 403, body: { error: DENIED.edit_cells } };
+  }
 
   let list = cells.map((c) => ({
     row: c.row_index,
@@ -558,8 +554,13 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
 // order (lib/rowOrder.js): instant at any size, no cell moves. Columns still
 // shift cells, formatting, comments and sizes, so they keep a size limit.
 const MAX_SHIFT_CELLS = 50000; // ~a few seconds of renumbering (columns)
-router.post('/:id/sheets/:sheetId/structure', canManage, sheetParam, withTransaction('Structure change', async (req, client) => {
+router.post('/:id/sheets/:sheetId/structure', canView, sheetParam, withTransaction('Structure change', async (req, client) => {
   const { axis } = req.body;
+  // Admins and owners change any structure; agents with Insert & delete rows, rows only.
+  if (!canManageAccess(req.spreadsheetAccess)) {
+    const agentRows = req.spreadsheetAccess === 'agent' && axis === 'row' && can(req.user, 'insert_delete_rows');
+    if (!agentRows) return { status: 403, body: { error: req.spreadsheetAccess === 'agent' && axis === 'row' ? DENIED.insert_delete_rows : 'Only an admin or the file\'s owner can do this.' } };
+  }
   const index = Number(req.body.index);
   const count = Number(req.body.count);
   if (!['row', 'col'].includes(axis) || !Number.isInteger(index) || index < 0
@@ -728,6 +729,115 @@ router.put('/:id/sheets/:sheetId/highlight', canView, sheetParam, async (req, re
     res.status(500).json({ error: 'Server error.' });
   }
 });
+
+// ---- Whole-column formatting ----
+
+// A format change from the toolbar: { bold?, italic?, color?, background?, extra? }.
+// Missing keys are left alone; null color/background or a null extra key removes it.
+const HEX = /^#[0-9a-f]{6}$/i;
+function cleanPatch(raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const k of ['bold', 'italic']) if (typeof p[k] === 'boolean') out[k] = p[k];
+  for (const k of ['color', 'background']) {
+    if (p[k] === null || p[k] === '') out[k] = null;
+    else if (typeof p[k] === 'string' && HEX.test(p[k])) out[k] = p[k].toLowerCase();
+  }
+  if (p.extra && typeof p.extra === 'object') {
+    // cleanExtra reads null as 0, so only the values being set go through it.
+    const set = cleanExtra(Object.fromEntries(Object.entries(p.extra).filter(([, v]) => v !== null))) || {};
+    const removed = Object.keys(p.extra).filter((k) => p.extra[k] === null && ['ff', 'fs', 'un', 'cl', 'ht', 'vt', 'tb', 'tr', 'ct', 'v'].includes(k));
+    out.extra = { ...Object.fromEntries(removed.map((k) => [k, null])), ...set };
+  }
+  return out;
+}
+// Same merge as the client's applyPatch (lib/sheetStyles.js).
+function mergeStyle(style, patch) {
+  const next = { ...(style || {}) };
+  for (const k of ['bold', 'italic', 'color', 'background']) if (patch[k] !== undefined) next[k] = patch[k];
+  if (patch.extra) {
+    const extra = { ...(next.extra || {}) };
+    Object.entries(patch.extra).forEach(([k, v]) => { if (v === null) delete extra[k]; else extra[k] = v; });
+    next.extra = Object.keys(extra).length ? extra : null;
+  }
+  return next;
+}
+const cleanCols = (cols) => [...new Set((Array.isArray(cols) ? cols : []).map(Number).filter((c) => Number.isInteger(c) && c >= 0 && c < 16384))];
+
+router.get('/:id/sheets/:sheetId/column-styles', canView, sheetParam, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT col_index, style FROM column_styles WHERE spreadsheet_id = $1 AND sheet_id = $2',
+      [req.params.id, req.params.sheetId]
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('List column styles error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Body: { cols: [0, 3], patch }. Sets the columns' format and applies the same
+// change to cells there that have their own format, like Google Sheets. The
+// header row is left as it is. Any size of tab: one statement per step.
+router.put('/:id/sheets/:sheetId/column-styles', canView, sheetParam, withTransaction('Column format', async (req, client) => {
+  const cols = cleanCols(req.body.cols);
+  const patch = cleanPatch(req.body.patch);
+  if (!cols.length || !Object.keys(patch).length) return { status: 400, body: { error: 'cols and a format change are required.' } };
+  const { rows: current } = await client.query(
+    'SELECT col_index, style FROM column_styles WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = ANY($3::int[]) FOR UPDATE',
+    [req.params.id, req.params.sheetId, cols]
+  );
+  const byCol = new Map(current.map((r) => [r.col_index, r.style]));
+  const styles = cols.map((c) => mergeStyle(byCol.get(c), patch));
+  await client.query(
+    `INSERT INTO column_styles (spreadsheet_id, sheet_id, col_index, style)
+     SELECT $1, $2, c, s::jsonb FROM unnest($3::int[], $4::text[]) AS t(c, s)
+     ON CONFLICT (spreadsheet_id, sheet_id, col_index) DO UPDATE SET style = EXCLUDED.style`,
+    [req.params.id, req.params.sheetId, cols, styles.map((s) => JSON.stringify(s))]
+  );
+  const order = await rowOrder.getOrder(req.params.sheetId);
+  const headerRid = order.rids.length ? order.rids[0] : -1;
+  await client.query(
+    `UPDATE cell_styles SET
+       bold = COALESCE($5::bool, bold), italic = COALESCE($6::bool, italic),
+       color = CASE WHEN $7 THEN $8 ELSE color END,
+       background = CASE WHEN $9 THEN $10 ELSE background END,
+       extra = CASE WHEN $11::jsonb IS NULL THEN extra
+                    ELSE NULLIF(jsonb_strip_nulls(COALESCE(extra, '{}'::jsonb) || $11::jsonb), '{}'::jsonb) END,
+       updated_at = NOW()
+     WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = ANY($3::int[]) AND row_index <> $4`,
+    [
+      req.params.id, req.params.sheetId, cols, headerRid,
+      patch.bold ?? null, patch.italic ?? null,
+      patch.color !== undefined, patch.color ?? null,
+      patch.background !== undefined, patch.background ?? null,
+      patch.extra ? JSON.stringify(patch.extra) : null,
+    ]
+  );
+  await logActivity(req.params.id, req.user.id, 'format', `Formatted column${cols.length > 1 ? 's' : ''} ${cols.map((c) => cellRef(0, c).replace(/\d+$/, '')).join(', ')}`, client);
+  return {
+    body: { message: 'Column format updated.' },
+    after: () => broadcastToSheet(req, req.params.sheetId, 'column-styles-changed', { cols, patch }),
+  };
+}));
+
+// Clear formatting of whole columns (their own and their cells'), header row kept.
+router.delete('/:id/sheets/:sheetId/column-styles', canView, sheetParam, withTransaction('Clear column format', async (req, client) => {
+  const cols = cleanCols(req.body.cols);
+  if (!cols.length) return { status: 400, body: { error: 'cols is required.' } };
+  await client.query('DELETE FROM column_styles WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = ANY($3::int[])', [req.params.id, req.params.sheetId, cols]);
+  const order = await rowOrder.getOrder(req.params.sheetId);
+  const headerRid = order.rids.length ? order.rids[0] : -1;
+  await client.query(
+    'DELETE FROM cell_styles WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = ANY($3::int[]) AND row_index <> $4',
+    [req.params.id, req.params.sheetId, cols, headerRid]
+  );
+  return {
+    body: { message: 'Column format cleared.' },
+    after: () => broadcastToSheet(req, req.params.sheetId, 'column-styles-changed', { cols, clear: true }),
+  };
+}));
 
 // ---- Layout (column widths + row heights) ----
 

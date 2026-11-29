@@ -89,6 +89,20 @@ const schema = `
 
   -- Migration: email is optional (users are created with just a username)
   ALTER TABLE users ALTER COLUMN email DROP NOT NULL;
+  -- New accounts and admin password resets: the user picks their own password at next sign-in.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false;
+  -- Agents' passwords, encrypted (lib/crypto.js), so the System Administrator can show them.
+  -- Filled whenever an agent's password is set; older accounts have none until then.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS password_enc TEXT;
+  -- The System Administrator: the first admin account, the highest in the system.
+  -- Other admins can't change, demote or delete it. At most one.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS is_system_admin BOOLEAN NOT NULL DEFAULT false;
+  -- Privileges the System Administrator switched on/off for this user (lib/privileges.js).
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS privileges JSONB NOT NULL DEFAULT '{}'::jsonb;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_one_system_admin ON users ((true)) WHERE is_system_admin;
+  UPDATE users SET is_system_admin = true
+   WHERE id = (SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1)
+     AND NOT EXISTS (SELECT 1 FROM users WHERE is_system_admin);
 
   -- Agent-centric access: two roles (admin, agent). Old editor/commenter/viewer
   -- accounts become agents; per-spreadsheet sharing is gone.
@@ -214,6 +228,16 @@ const schema = `
     UNIQUE (spreadsheet_id, sheet_id, layout_type, index)
   );
   CREATE INDEX IF NOT EXISTS idx_layouts_sheet ON spreadsheet_layouts(spreadsheet_id, sheet_id);
+
+  -- Formatting set on a whole column (column letter selected): applies to every
+  -- row below the header, including rows added later. style: { bold, italic, color, background, extra }.
+  CREATE TABLE IF NOT EXISTS column_styles (
+    spreadsheet_id INTEGER REFERENCES spreadsheets(id) ON DELETE CASCADE,
+    sheet_id INTEGER REFERENCES sheets(id) ON DELETE CASCADE,
+    col_index INTEGER NOT NULL,
+    style JSONB NOT NULL,
+    PRIMARY KEY (spreadsheet_id, sheet_id, col_index)
+  );
 
   -- ============================================
   -- Softphone: call logs & notes
@@ -355,6 +379,22 @@ const schema = `
   }') ON CONFLICT (key) DO NOTHING;
   -- Migration: agents see every row now; the Agent column setting is gone.
   UPDATE settings SET value = value - 'agent' WHERE key = 'call_columns' AND value ? 'agent';
+
+  -- Migration: databases whose tables predate their spreadsheet link lack it, so
+  -- deleting a spreadsheet forever left its tabs (and their rows, formatting,
+  -- widths, call logs) behind. Remove those leftovers, then add the missing link
+  -- so a delete cascades to everything under the spreadsheet.
+  DELETE FROM sheets WHERE spreadsheet_id IS NULL;
+  DO $$
+  DECLARE t text;
+  BEGIN
+    FOREACH t IN ARRAY ARRAY['sheets', 'cell_styles', 'spreadsheet_layouts', 'call_logs', 'scheduled_calls'] LOOP
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = t::regclass AND contype = 'f' AND confrelid = 'spreadsheets'::regclass) THEN
+        EXECUTE format('DELETE FROM %I x WHERE x.spreadsheet_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM spreadsheets p WHERE p.id = x.spreadsheet_id)', t);
+        EXECUTE format('ALTER TABLE %I ADD FOREIGN KEY (spreadsheet_id) REFERENCES spreadsheets(id) ON DELETE CASCADE', t);
+      END IF;
+    END LOOP;
+  END $$;
 `;
 
 // Creates DB_NAME if it doesn't exist, connecting to the built-in "postgres"

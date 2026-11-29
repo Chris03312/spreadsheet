@@ -88,6 +88,8 @@ Create the database and its own user. **Pick a strong password** and note it for
 ```bash
 sudo -u postgres psql -c "CREATE USER spreadsheet WITH PASSWORD 'CHANGE-ME-db-password';"
 sudo -u postgres psql -c "CREATE DATABASE spreadsheet_db OWNER spreadsheet;"
+# Optional, makes big uploads ~2.5x faster (server/workers/importWorker.js; needs PostgreSQL 15+):
+sudo -u postgres psql -c "GRANT SET ON PARAMETER session_replication_role TO spreadsheet;"
 ```
 
 ✔ **Check:** `psql -h 127.0.0.1 -U spreadsheet -d spreadsheet_db -c 'select 1'` asks for the password and prints `1`.

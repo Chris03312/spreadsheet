@@ -1,8 +1,7 @@
-import * as XLSX from 'xlsx';
+import { parseWorkbooksForImport, IMPORT_MAX_ROWS, IMPORT_MAX_COLS } from './xlsxParse';
 
-// Rows beyond this are dropped (the upload is flagged as trimmed).
-export const IMPORT_MAX_ROWS = 500000;
-export const IMPORT_MAX_COLS = 200;
+// Parsing lives in xlsxParse.js (no Worker or import.meta, so tests can load it).
+export { parseWorkbooksForImport, IMPORT_MAX_ROWS, IMPORT_MAX_COLS };
 
 // The import payload is mostly repeated keys ({"row":…,"col":…,"value":…}),
 // so gzip shrinks it roughly 10–20x. That keeps a very large sheet well under
@@ -17,62 +16,16 @@ export async function gzipImportBody(str) {
   }
 }
 
-// Parses a workbook into the exact payload shape the import API expects.
-// Runs inside a Web Worker so big files never block the UI thread; the
-// returned `bodyString` is ready to be sent as the POST body directly, so
-// the main thread never has to stringify a huge object either.
-export function parseWorkbookForImport(buf, fileName, onProgress) {
-  const wb = XLSX.read(buf, { type: 'array' });
-  const baseName = (fileName.replace(/\.[^.]+$/, '') || 'Imported').slice(0, 255);
-  let cellCount = 0;
-  let truncated = false;
-
-  const sheets = wb.SheetNames.map((name, i) => {
-    if (onProgress) onProgress(i + 1, wb.SheetNames.length, String(name));
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' });
-    const cells = [];
-    rows.forEach((rowArr, r) => {
-      if (r >= IMPORT_MAX_ROWS) {
-        truncated = true;
-        return;
-      }
-      rowArr.forEach((cell, c) => {
-        if (c >= IMPORT_MAX_COLS) {
-          truncated = true;
-          return;
-        }
-        if (cell !== null && cell !== undefined && String(cell).trim() !== '') {
-          cells.push({ row: r, col: c, value: String(cell) });
-        }
-      });
-    });
-    cellCount += cells.length;
-    return { name: String(name).slice(0, 255), cells };
-  });
-
-  const bodyString = JSON.stringify({
-    name: baseName,
-    description: `Imported from ${fileName}`,
-    sheets,
-  });
-
-  return {
-    meta: {
-      sheetNames: wb.SheetNames.map((n) => String(n)),
-      cellCount,
-      truncated,
-    },
-    bodyString,
-  };
-}
-
-// Reads a picked file into the upload body, in its own Web Worker (so a big
+// Reads picked file(s) into one upload body, in its own Web Worker (so a big
 // file never freezes the page) that is closed when done; runs inline if workers
 // are unavailable. onStatus(message) reports progress. Resolves to
 // { meta: { sheetNames, cellCount, truncated }, body, compressed }.
-export async function readFileForImport(file, onStatus = () => {}) {
-  onStatus('Reading file…');
-  const buf = await file.arrayBuffer();
+export async function readFileForImport(fileOrFiles, onStatus = () => {}, signal) {
+  const picked = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
+  const readAll = () => Promise.all(picked.map(async (f) => ({ buf: await f.arrayBuffer(), fileName: f.name })));
+  onStatus(picked.length > 1 ? `Reading ${picked.length} files…` : 'Reading file…');
+  const files = await readAll();
+  if (signal && signal.aborted) throw Object.assign(new Error('Cancelled.'), { cancelled: true });
   let parsed;
   try {
     parsed = await new Promise((resolve, reject) => {
@@ -91,11 +44,12 @@ export async function readFileForImport(file, onStatus = () => {}) {
         else if (d.type === 'error') { worker.terminate(); reject(new Error(d.message || 'Parse failed')); }
       };
       worker.onerror = () => { worker.terminate(); reject(Object.assign(new Error('Worker crashed'), { infra: true })); };
-      worker.postMessage({ buf, fileName: file.name }, [buf]);
+      if (signal) signal.addEventListener('abort', () => { worker.terminate(); reject(Object.assign(new Error('Cancelled.'), { cancelled: true })); }, { once: true });
+      worker.postMessage({ files }, files.map((f) => f.buf));
     });
   } catch (err) {
     if (!err.infra) throw err;
-    parsed = parseWorkbookForImport(await file.arrayBuffer(), file.name);
+    parsed = await parseWorkbooksForImport(await readAll(), null); // the worker took the first buffers
   }
   // The worker sends a gzipped body; an inline parse sends the JSON string, compressed here.
   let body = parsed.bodyBytes || parsed.bodyString;

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Bold, Italic, Underline, Strikethrough, AlignLeft, AlignCenter, AlignRight, WrapText,
   Baseline, PaintBucket, Highlighter, RemoveFormatting,
@@ -6,6 +6,53 @@ import {
 import { isOn, NUMBER_FORMATS, BASE_FONT_PX } from '../../lib/sheetStyles';
 
 const SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36];
+
+// Google Sheets' color palette: grays, bright colors, then six rows of shades.
+const PALETTE = [
+  ['#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#cccccc', '#d9d9d9', '#efefef', '#f3f3f3', '#ffffff'],
+  ['#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff', '#9900ff', '#ff00ff'],
+  ['#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc'],
+  ['#dd7e6b', '#ea9999', '#f9cb9c', '#ffe599', '#b6d7a8', '#a2c4c9', '#a4c2f4', '#9fc5e8', '#b4a7d6', '#d5a6bd'],
+  ['#cc4125', '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0'],
+  ['#a61c00', '#cc0000', '#e69138', '#f1c232', '#6aa84f', '#45818e', '#3c78d8', '#3d85c6', '#674ea7', '#a64d79'],
+  ['#85200c', '#990000', '#b45f06', '#bf9000', '#38761d', '#134f5c', '#1155cc', '#0b5394', '#351c75', '#741b47'],
+  ['#5b0f00', '#660000', '#783f04', '#7f6000', '#274e13', '#0c343d', '#1c4587', '#073763', '#20124d', '#4c1130'],
+];
+
+// A toolbar button that opens the palette; Reset (null) removes the color.
+function ColorMenu({ icon: Icon, title, value, fallback, disabled, onPick }) {
+  const [open, setOpen] = useState(null); // { left, top } on screen, or null
+  const boxRef = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (e.type === 'keydown' ? e.key === 'Escape' : !boxRef.current.contains(e.target)) setOpen(null); };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', close); };
+  }, [open]);
+  const pick = (color) => { onPick(color); setOpen(null); };
+  const current = String(value || '').toLowerCase();
+  return (
+    <div className="proto-color" ref={boxRef}>
+      <button type="button" className={`proto-fmt-btn color${open ? ' on' : ''}`} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOpen(open ? null : { left: Math.min(r.left, window.innerWidth - 236), top: r.bottom + 4 }); }} disabled={disabled} title={title} aria-label={title} aria-haspopup="true" aria-expanded={!!open}>
+        <Icon size={15} />
+        <span className="proto-fmt-swatch" style={{ background: value || fallback }} />
+      </button>
+      {open && (
+        <div className="proto-color-menu" role="dialog" aria-label={title} style={{ left: Math.max(4, open.left), top: open.top }}>
+          <button type="button" className="proto-color-reset" onClick={() => pick(null)}>Reset</button>
+          {PALETTE.map((row, r) => (
+            <div key={r} className={`proto-color-row${r === 2 ? ' gap' : ''}`}>
+              {row.map((c) => (
+                <button key={c} type="button" className={`proto-color-cell${current === c ? ' on' : ''}`} style={{ background: c }} onClick={() => pick(c)} title={c} aria-label={c} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Formatting toolbar for the new grid. `style` is the selected cell's style;
 // changes go to onPatch / onHighlight / onClear, which apply them to the
@@ -63,16 +110,8 @@ export default function FormatToolbar({ style, disabled, onPatch, onHighlight, o
       <Toggle k="italic" icon={Italic} title="Italic (Ctrl+I)" />
       <Toggle k="un" icon={Underline} title="Underline (Ctrl+U)" />
       <Toggle k="cl" icon={Strikethrough} title="Strikethrough" />
-      <label className={`proto-fmt-btn color${disabled ? ' disabled' : ''}`} title="Text color">
-        <Baseline size={15} />
-        <span className="proto-fmt-swatch" style={{ background: (style && style.color) || '#1f1f1f' }} />
-        <input type="color" value={(style && style.color) || '#1f1f1f'} onChange={(e) => onPatch({ color: e.target.value })} disabled={disabled} />
-      </label>
-      <label className={`proto-fmt-btn color${disabled ? ' disabled' : ''}`} title="Fill color">
-        <PaintBucket size={15} />
-        <span className="proto-fmt-swatch" style={{ background: (style && style.background) || '#ffffff' }} />
-        <input type="color" value={(style && style.background) || '#ffffff'} onChange={(e) => onPatch({ background: e.target.value })} disabled={disabled} />
-      </label>
+      <ColorMenu icon={Baseline} title="Text color" value={style && style.color} fallback="#1f1f1f" disabled={disabled} onPick={(c) => onPatch({ color: c })} />
+      <ColorMenu icon={PaintBucket} title="Fill color" value={style && style.background} fallback="#ffffff" disabled={disabled} onPick={(c) => onPatch({ background: c })} />
       <button
         type="button"
         className={`proto-fmt-btn${style && style.highlighted ? ' on' : ''}`}

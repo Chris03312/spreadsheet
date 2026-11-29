@@ -3,8 +3,10 @@
 const express = require('express');
 const pool = require('../db/pool');
 const { normalizePhone, INVALID_PHONE } = require('../lib/phone');
+const { changesNeedSystemAdmin } = require('../middleware/auth');
 
 const router = express.Router();
+router.use(changesNeedSystemAdmin);
 
 router.get('/', async (req, res) => {
   try {

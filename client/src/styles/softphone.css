@@ -3,7 +3,7 @@
    ============================================ */
 .softphone-panel {
   position: fixed;
-  width: 300px;
+  width: 270px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -17,23 +17,23 @@
   overflow-x: hidden;
   overflow-y: auto;
   animation: softphoneIn 200ms var(--ease-pop);
-  max-height: calc(100vh - 20px);
+  max-height: calc(100vh - 18px);
   user-select: none;
   transition: box-shadow 0.15s ease;
 }
 
 .softphone-panel.dragging {
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18), 0 6px 12px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 14.5px 36px rgba(0, 0, 0, 0.18), 0 5.5px 11px rgba(0, 0, 0, 0.1);
   opacity: 0.95;
 }
 
 .softphone-panel.minimized {
-  width: 200px;
+  width: 180px;
   max-height: none;
 }
 
 @keyframes softphoneIn {
-  from { opacity: 0; transform: translateY(12px) scale(0.96); }
+  from { opacity: 0; transform: translateY(11px) scale(0.96); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
@@ -41,11 +41,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 12px;
+  padding: 8px 11px;
   background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%);
   border-bottom: none;
   cursor: grab;
-  gap: 8px;
+  gap: 7px;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -65,8 +65,8 @@
 .softphone-title {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
+  gap: 6.5px;
+  font-size: 11px;
   font-weight: 600;
   color: #fff;
   min-width: 0;
@@ -76,8 +76,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 21.5px;
+  height: 21.5px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.18);
   flex-shrink: 0;
@@ -88,12 +88,12 @@
 }
 
 .softphone-header-status {
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.4px;
-  padding: 2px 7px;
-  border-radius: 999px;
+  padding: 2px 6.5px;
+  border-radius: 899px;
   background: rgba(255, 255, 255, 0.2);
   color: #fff;
   white-space: nowrap;
@@ -130,14 +130,14 @@
 /* Small icon button. Grey on light panels (find bar, queue, callbacks);
    white only inside the softphone's dark header. */
 .softphone-icon-btn {
-  width: 26px;
-  height: 26px;
+  width: 23.5px;
+  height: 23.5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 7px;
   color: var(--text-muted);
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast);
@@ -166,12 +166,12 @@
 .softphone-minibar {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 6px 0 10px;
+  gap: 5.5px;
+  height: 25px;
+  padding: 0 5.5px 0 9px;
   background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 999px;
+  border-radius: 899px;
   color: #fff;
   box-shadow: var(--shadow-sm);
   user-select: none;
@@ -186,7 +186,7 @@
 }
 
 .softphone-minibar-label {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 600;
   color: #fff;
   white-space: nowrap;
@@ -201,8 +201,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
   border-radius: 50%;
@@ -239,12 +239,12 @@
 
 /* Call status banner */
 .softphone-call-banner {
-  margin: 10px 12px 2px;
-  padding: 10px 12px;
+  margin: 9px 11px 2px;
+  padding: 9px 11px;
   border-radius: var(--radius);
   background: var(--surface-soft);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--text-muted);
+  border-left: 2.5px solid var(--text-muted);
 }
 
 .softphone-call-banner.ringing {
@@ -267,15 +267,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 7px;
+  margin-bottom: 5.5px;
 }
 
 .softphone-direction-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  gap: 3.5px;
+  font-size: 8px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.4px;
@@ -285,21 +285,21 @@
 .softphone-call-timer {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 3.5px;
+  font-size: 9px;
   font-weight: 600;
   color: var(--text-secondary);
   font-family: var(--font-mono);
 }
 
 .softphone-call-number {
-  font-size: 17px;
+  font-size: 14px;
   font-weight: 700;
   font-family: var(--font-mono);
   letter-spacing: 1px;
   color: var(--text);
   text-align: center;
-  margin-bottom: 7px;
+  margin-bottom: 6.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -309,12 +309,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5.5px;
 }
 
 .softphone-status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -329,7 +329,7 @@
 }
 
 .softphone-call-status-text {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.4px;
@@ -337,11 +337,11 @@
 }
 
 .softphone-hold-tag {
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
   text-transform: uppercase;
-  padding: 1px 6px;
-  border-radius: 999px;
+  padding: 1px 5.5px;
+  border-radius: 899px;
   background: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -350,12 +350,12 @@
 .softphone-ready-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 14px 0;
+  gap: 6.5px;
+  padding: 9px 12.5px 0;
 }
 
 .softphone-ready-text {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.4px;
@@ -366,26 +366,26 @@
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  gap: 3.5px;
+  font-size: 8px;
   font-weight: 500;
   color: var(--text-muted);
   font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 130px;
+  max-width: 117px;
 }
 
 /* Dial input */
 .softphone-dial-row {
-  padding: 0 14px 8px;
+  padding: 0 12.5px 7px;
 }
 
 .softphone-input {
   width: 100%;
-  padding: 10px 12px;
-  font-size: 16px;
+  padding: 9px 11px;
+  font-size: 13px;
   font-family: var(--font-mono);
   font-weight: 500;
   color: var(--text);
@@ -400,7 +400,7 @@
 .softphone-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
 }
 
 .softphone-input:disabled {
@@ -413,16 +413,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  width: calc(100% - 28px);
-  margin: 0 14px 6px;
-  padding: 5px 0;
-  font-size: 11px;
+  gap: 3.5px;
+  width: calc(100% - 25px);
+  margin: 0 12.5px 5.5px;
+  padding: 4.5px 0;
+  font-size: 9px;
   font-weight: 500;
   color: var(--text-muted);
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast);
 }
@@ -436,8 +436,8 @@
 .softphone-dialpad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
-  padding: 0 14px 8px;
+  gap: 4.5px;
+  padding: 0 12.5px 7px;
 }
 
 .softphone-dialpad-key {
@@ -446,7 +446,7 @@
   align-items: center;
   justify-content: center;
   gap: 1px;
-  padding: 7px 0;
+  padding: 6.5px 0;
   color: var(--text);
   background: var(--surface-soft);
   border: 1px solid var(--border);
@@ -456,7 +456,7 @@
 }
 
 .softphone-dialpad-digit {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.15;
 }
@@ -485,27 +485,27 @@
 
 /* Dialpad wrapper */
 .softphone-dialpad-wrapper {
-  padding: 0 14px 8px;
+  padding: 0 12.5px 7px;
 }
 
 .softphone-dialpad-actions {
   display: flex;
   justify-content: center;
-  margin-top: 6px;
+  margin-top: 5.5px;
 }
 
 .softphone-clear-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 6px 16px;
-  font-size: 11px;
+  gap: 4.5px;
+  padding: 5.5px 14.5px;
+  font-size: 9px;
   font-weight: 600;
   color: var(--text-muted);
   background: var(--surface-soft);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
@@ -526,8 +526,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 11px;
+  padding: 9px 12.5px;
 }
 
 .softphone-call-btn {
@@ -535,17 +535,17 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  width: 62px;
-  height: 62px;
+  gap: 2.5px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   border: none;
-  font-size: 10px;
+  font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.3px;
   color: #fff;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 3.5px 12.5px rgba(0, 0, 0, 0.18);
   transition: transform var(--transition-fast), box-shadow var(--transition-fast), filter var(--transition-fast);
 }
 
@@ -577,8 +577,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 21.5px;
+  height: 21.5px;
   border-radius: 50%;
   border: none;
   background: var(--danger);
@@ -600,13 +600,13 @@
 .softphone-end-call-banner-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 12px;
+  gap: 3.5px;
+  padding: 3.5px 9px;
+  border-radius: 11px;
   border: none;
   background: var(--danger);
   color: #fff;
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 600;
   cursor: pointer;
   margin-left: auto;
@@ -629,13 +629,13 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 46px;
-  height: 46px;
+  width: 41.5px;
+  height: 41.5px;
   border-radius: 50%;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 600;
   cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
@@ -661,24 +661,24 @@
 .softphone-ext-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 14px 10px;
+  gap: 5.5px;
+  padding: 3.5px 12.5px 9px;
 }
 
 .softphone-ext-row label {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 600;
   color: var(--text-muted);
 }
 
 .softphone-ext-input {
   flex: 1;
-  padding: 6px 8px;
-  font-size: 12px;
+  padding: 5.5px 7px;
+  font-size: 10px;
   color: var(--text);
   background: var(--surface-soft);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
 }
 
 .softphone-ext-input:focus {
@@ -722,24 +722,24 @@
 
 
 /* CallGate phone settings (inside the softphone) */
-.softphone-view { padding: 10px 14px 14px; }
-.softphone-setup-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 220px; padding: 24px 16px; text-align: center; }
-.softphone-setup-empty p { margin: 0; color: var(--text-muted); font-size: 13px; }
-.softphone-setup-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 50%; background: var(--bg-secondary, rgba(0, 0, 0, 0.06)); color: var(--accent); }
-.softphone-view-back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 10px; padding: 0; border: 0; background: none; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.softphone-view { padding: 9px 12.5px 12.5px; }
+.softphone-setup-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-height: 198px; padding: 21.5px 14.5px; text-align: center; }
+.softphone-setup-empty p { margin: 0; color: var(--text-muted); font-size: 11px; }
+.softphone-setup-empty-icon { display: inline-flex; align-items: center; justify-content: center; width: 43px; height: 43px; border-radius: 50%; background: var(--bg-secondary, rgba(0, 0, 0, 0.06)); color: var(--accent); }
+.softphone-view-back { display: inline-flex; align-items: center; gap: 2px; margin-bottom: 9px; padding: 0; border: 0; background: none; color: var(--text-muted); font-size: 10px; cursor: pointer; }
 .softphone-view-back:hover { color: var(--text); }
-.softphone-callgate { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.softphone-callgate { display: flex; flex-direction: column; gap: 7px; font-size: 10px; }
 .softphone-callgate-title { font-weight: 600; }
-.softphone-callgate-hint { margin: 0; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.softphone-callgate-hint { margin: 0; color: var(--text-muted); font-size: 9px; line-height: 1.4; }
 .softphone-callgate label { display: flex; flex-direction: column; gap: 2px; color: var(--text-muted); }
 .softphone-callgate .softphone-input { width: 100%; box-sizing: border-box; }
-.softphone-callgate-row { display: flex; gap: 6px; }
+.softphone-callgate-row { display: flex; gap: 5.5px; }
 .softphone-callgate-ip { flex: 1; }
-.softphone-callgate-port { width: 70px; }
-.softphone-callgate-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.softphone-callgate-port { width: 63px; }
+.softphone-callgate-actions { display: flex; gap: 5.5px; justify-content: flex-end; }
 .softphone-icon-btn.danger { color: var(--danger); }
-.softphone-minibar-number { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-secondary); font-family: var(--font-mono); }
-.softphone-minibar-timer { font-size: 11px; color: var(--success); font-variant-numeric: tabular-nums; }
+.softphone-minibar-number { max-width: 99px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; color: var(--text-secondary); font-family: var(--font-mono); }
+.softphone-minibar-timer { font-size: 9px; color: var(--success); font-variant-numeric: tabular-nums; }
 
 .softphone-header .softphone-icon-btn.active {
   background: rgba(255, 255, 255, 0.22);
@@ -751,8 +751,8 @@
    Agent console: tabbed softphone (Queue / Dialer / History)
    ============================================ */
 .softphone-panel.tabbed:not(.minimized) {
-  width: 360px;
-  height: min(680px, calc(100vh - 90px));
+  width: 324px;
+  height: min(612px, calc(100vh - 81px));
   overflow: hidden;
 }
 .softphone-panel.state-answered .softphone-header,
@@ -760,14 +760,14 @@
 .softphone-panel.state-incoming .softphone-header { background: linear-gradient(135deg, #174ea6 0%, #1a73e8 100%); }
 .softphone-panel.state-wrapup .softphone-header { background: linear-gradient(135deg, #b06000 0%, #c26401 100%); }
 .softphone-panel.state-setup .softphone-header { background: linear-gradient(135deg, #5f6368 0%, #6f7378 100%); }
-.softphone-header-timer { font-size: 12px; color: #fff; font-variant-numeric: tabular-nums; margin-left: 2px; }
+.softphone-header-timer { font-size: 10px; color: #fff; font-variant-numeric: tabular-nums; margin-left: 2px; }
 .softphone-header-status.wrapup { background: rgba(255, 255, 255, 0.25); color: #fff; }
 
 .softphone-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .softphone-tab {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  height: 42px; padding: 0 6px; border: 0; border-bottom: 3px solid transparent;
-  background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4.5px;
+  height: 38px; padding: 0 5.5px; border: 0; border-bottom: 2.5px solid transparent;
+  background: transparent; color: var(--text-secondary); font: inherit; font-size: 11px; font-weight: 500;
   cursor: pointer; white-space: nowrap; overflow: hidden;
 }
 .softphone-tab:hover { background: var(--surface-hover, #f6f8fa); }
@@ -775,13 +775,13 @@
 .softphone-tab.attention:not(.active) { color: #b06000; }
 .state-answered .softphone-tab.active, .state-ringing .softphone-tab.active { color: #174ea6; border-bottom-color: #1a73e8; }
 .state-wrapup .softphone-tab.active { color: #7a4f01; border-bottom-color: #b06000; }
-.softphone-tab-count { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: var(--accent-soft, #e6f4ea); color: var(--accent); }
+.softphone-tab-count { font-size: 9px; font-weight: 600; padding: 1px 5.5px; border-radius: 89px; background: var(--accent-soft, #e6f4ea); color: var(--accent); }
 
 .softphone-tabbody { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .softphone-tabbody[hidden] { display: none; }
 
 /* Queue tab: the queue fills the tab, its list scrolls. */
-.softphone-queue .lead-queue.embedded { flex: 1; min-height: 0; position: static; inset: auto; width: auto; max-height: none; padding: 10px 12px 12px; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.softphone-queue .lead-queue.embedded { flex: 1; min-height: 0; position: static; inset: auto; width: auto; max-height: none; padding: 9px 11px 11px; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
 .softphone-queue .lead-queue.embedded .lead-queue-head { display: none; }
 .softphone-queue .lead-queue.embedded .lead-queue-list { flex: 1; min-height: 0; overflow-y: auto; }
 .lead-queue-cb.overdue { background: #fce8e6; color: #a50e0e; }
@@ -791,49 +791,49 @@
 .softphone-history .call-history-list { flex: 1; min-height: 0; overflow-y: auto; }
 
 /* Call screen extras */
-.softphone-call-name { font-size: 16px; font-weight: 700; color: var(--text); }
-.softphone-call-row { font-size: 11px; color: var(--text-muted); }
-.softphone-notes { display: flex; flex-direction: column; gap: 5px; margin: 10px 14px 0; font-size: 12px; color: var(--text-secondary); }
-.softphone-notes textarea { resize: vertical; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; color: var(--text); background: var(--surface); user-select: text; }
+.softphone-call-name { font-size: 13px; font-weight: 700; color: var(--text); }
+.softphone-call-row { font-size: 9px; color: var(--text-muted); }
+.softphone-notes { display: flex; flex-direction: column; gap: 4.5px; margin: 9px 12.5px 0; font-size: 10px; color: var(--text-secondary); }
+.softphone-notes textarea { resize: vertical; min-height: 39.5px; border: 1px solid var(--border); border-radius: 7px; padding: 6.5px 8px; font: inherit; font-size: 11px; color: var(--text); background: var(--surface); user-select: text; }
 .softphone-notes textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft, rgba(26, 115, 232, 0.15)); }
 
 /* Result step */
-.softphone-wrapup { display: flex; flex-direction: column; gap: 12px; padding: 14px 0 14px; }
-.softphone-wrapup-who { display: flex; flex-direction: column; gap: 2px; padding: 0 14px 12px; border-bottom: 1px solid var(--border); }
-.softphone-wrapup-who strong { font-size: 15px; }
-.softphone-wrapup-who span { font-size: 12px; color: var(--text-secondary); }
+.softphone-wrapup { display: flex; flex-direction: column; gap: 11px; padding: 12.5px 0 12.5px; }
+.softphone-wrapup-who { display: flex; flex-direction: column; gap: 2px; padding: 0 12.5px 11px; border-bottom: 1px solid var(--border); }
+.softphone-wrapup-who strong { font-size: 12.5px; }
+.softphone-wrapup-who span { font-size: 10px; color: var(--text-secondary); }
 .softphone-wrapup .mono { font-family: var(--font-mono); }
-.softphone-wrapup-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 14px; font-size: 13px; }
-.softphone-required { font-size: 11px; color: #a50e0e; }
-.softphone-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 0 14px; }
+.softphone-wrapup-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 12.5px; font-size: 11px; }
+.softphone-required { font-size: 9px; color: #a50e0e; }
+.softphone-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6.5px; padding: 0 12.5px; }
 .softphone-result {
-  min-height: 40px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 9px;
-  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; text-align: center;
+  min-height: 36px; padding: 5.5px 7px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; text-align: center;
 }
 .softphone-result:hover { border-color: #b06000; }
 .softphone-result.picked { border: 2px solid #b06000; background: #fef7e0; color: #7a4f01; font-weight: 600; }
-.softphone-wrapup-fields { display: flex; flex-direction: column; gap: 9px; padding: 0 14px; }
-.softphone-wrapup-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
-.softphone-wrapup-field > span { display: flex; gap: 6px; align-items: baseline; }
+.softphone-wrapup-fields { display: flex; flex-direction: column; gap: 8px; padding: 0 12.5px; }
+.softphone-wrapup-field { display: flex; flex-direction: column; gap: 3.5px; font-size: 10px; font-weight: 600; color: var(--text-secondary); }
+.softphone-wrapup-field > span { display: flex; gap: 5.5px; align-items: baseline; }
 .softphone-wrapup-field select,
 .softphone-wrapup-field input {
-  height: 34px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 400;
+  height: 30.5px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 11px; font-weight: 400;
 }
 .softphone-wrapup-field select { cursor: pointer; }
 .softphone-wrapup-field select:focus,
 .softphone-wrapup-field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft, rgba(26, 115, 232, 0.15)); }
-.softphone-callback-pick { margin: 0 14px; padding: 10px; border-radius: 9px; background: #fef7e0; display: flex; flex-direction: column; gap: 7px; font-size: 12px; font-weight: 600; color: #7a4f01; }
-.softphone-callback-times { display: flex; flex-wrap: wrap; gap: 6px; }
-.softphone-chip { height: 30px; padding: 0 10px; border: 1px solid #fbe3a1; border-radius: 99px; background: #fff; color: #3c4043; font: inherit; font-size: 12px; cursor: pointer; }
+.softphone-callback-pick { margin: 0 12.5px; padding: 9px; border-radius: 8px; background: #fef7e0; display: flex; flex-direction: column; gap: 6.5px; font-size: 10px; font-weight: 600; color: #7a4f01; }
+.softphone-callback-times { display: flex; flex-wrap: wrap; gap: 5.5px; }
+.softphone-chip { height: 27px; padding: 0 9px; border: 1px solid #fbe3a1; border-radius: 89px; background: #fff; color: #3c4043; font: inherit; font-size: 10px; cursor: pointer; }
 .softphone-chip.picked { border: 2px solid #b06000; color: #7a4f01; font-weight: 600; }
 .softphone-wrapup .softphone-notes { margin-top: 0; }
-.softphone-wrapup-actions { display: flex; flex-direction: column; gap: 7px; padding: 4px 14px 0; }
-.softphone-call-btn.wide { width: 100%; height: 46px; border-radius: 10px; flex-direction: row; gap: 8px; font-size: 14px; }
-.softphone-wrapup-actions .btn { height: 38px; justify-content: center; }
+.softphone-wrapup-actions { display: flex; flex-direction: column; gap: 6.5px; padding: 3.5px 12.5px 0; }
+.softphone-call-btn.wide { width: 100%; height: 41.5px; border-radius: 9px; flex-direction: row; gap: 7px; font-size: 11.5px; }
+.softphone-wrapup-actions .btn { height: 34px; justify-content: center; }
 
 /* Not set up */
-.softphone-setup-steps { margin: 0 0 4px; padding-left: 18px; text-align: left; font-size: 13px; color: var(--text-secondary); line-height: 1.6; }
+.softphone-setup-steps { margin: 0 0 3.5px; padding-left: 16px; text-align: left; font-size: 11px; color: var(--text-secondary); line-height: 1.6; }
 
 /* Minimized chip: colour says what needs doing. */
 .softphone-minibar.chip-answered, .softphone-minibar.chip-ringing, .softphone-minibar.chip-incoming { background: linear-gradient(135deg, #174ea6 0%, #1a73e8 100%); }
@@ -846,17 +846,68 @@
   .softphone-panel.tabbed:not(.minimized) {
     left: 0 !important; right: 0 !important; top: auto !important; bottom: 0 !important;
     width: 100% !important; max-width: 100%;
-    height: min(82vh, 680px);
-    border-radius: 16px 16px 0 0;
+    height: min(82vh, 612px);
+    border-radius: 14.5px 14.5px 0 0;
   }
   .softphone-panel.tabbed .softphone-header { cursor: default !important; }
-  .softphone-tab { height: 46px; }
-  .softphone-result { min-height: 46px; }
-  .softphone-chip { height: 36px; }
+  .softphone-tab { height: 41.5px; }
+  .softphone-result { min-height: 41.5px; }
+  .softphone-chip { height: 32.5px; }
   .softphone-minibar-number { display: none; }
 }
 @media (max-height: 560px) and (min-width: 701px) {
-  .softphone-panel.tabbed:not(.minimized) { height: calc(100vh - 20px); top: 10px !important; }
+  .softphone-panel.tabbed:not(.minimized) { height: calc(100vh - 18px); top: 9px !important; }
 }
-.softphone-panel.tabbed .softphone-sms-msg { margin: 8px 14px 0; padding: 7px 10px; border-radius: 8px; background: #fef7e0; color: #7a4f01; font-size: 12px; flex-shrink: 0; }
+.softphone-panel.tabbed .softphone-sms-msg { margin: 7px 12.5px 0; padding: 6.5px 9px; border-radius: 7px; background: #fef7e0; color: #7a4f01; font-size: 10px; flex-shrink: 0; }
 .softphone-panel.tabbed .softphone-sms-msg.error { background: #fce8e6; color: #a50e0e; }
+
+.softphone-empty { margin: 21.5px 11px; text-align: center; font-size: 11.5px; color: var(--text-muted); }
+
+/* Docked on a spreadsheet (Softphone.js `docked`): the open softphone is a
+   full-height column on the right; its call history is a drawer that slides out
+   from the softphone's left edge. The sheet narrows for both, so no cell is ever
+   hidden behind them. */
+:root { --softphone-dock-w: 340px; --history-dock-w: 320px; }
+body.softphone-docked .proto-sheet { margin-right: var(--softphone-dock-w); }
+body.softphone-history-docked .proto-sheet { margin-right: calc(var(--softphone-dock-w) + var(--history-dock-w)); }
+.softphone-panel.tabbed.docked {
+  position: fixed;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: auto !important;
+  width: var(--softphone-dock-w);
+  height: 100vh;
+  max-height: none;
+  border-radius: 0;
+  border-width: 0 0 0 1px;
+  box-shadow: -6px 0 20px rgba(15, 23, 42, 0.05);
+  animation: none;
+  overflow: visible; /* the history drawer hangs off its left edge */
+}
+.softphone-history-dock {
+  position: absolute; /* inside the docked softphone, off its left edge */
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: var(--history-dock-w);
+  z-index: 190;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-2);
+  border-left: 1px solid var(--border);
+  box-shadow: -6px 0 20px rgba(15, 23, 42, 0.06);
+  animation: softphoneDrawerIn 160ms ease-out;
+}
+@keyframes softphoneDrawerIn {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.softphone-history-dock .call-history-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.softphone-history-dock .call-history-list { flex: 1; min-height: 0; overflow-y: auto; }
+/* Small screens have no room for columns: the panels cover the sheet as before. */
+@media (max-width: 900px) {
+  body.softphone-docked .proto-sheet, body.softphone-history-docked .proto-sheet { margin: 0; }
+  .softphone-panel.tabbed.docked { width: 100%; }
+  .softphone-history-dock { width: 100%; right: 0; z-index: 2; }
+}

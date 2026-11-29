@@ -8,7 +8,8 @@ import useDraggablePanel from '../hooks/useDraggablePanel';
 import Dialpad from './softphone/Dialpad';
 import CallgateSettings from './softphone/CallgateSettings';
 import CallHistory from './CallHistory';
-import { formatDuration, clockTime } from '../lib/format';
+import { callResultFor, isCompletePtp, PTP_FILL } from '../lib/callResult';
+import { formatDuration, clockTime, sheetDate, isoDate } from '../lib/format';
 
 const STATUS_LABEL = { idle: 'Ready', incoming: 'Incoming', ringing: 'Dialing…', answered: 'In Call', error: 'Error' };
 const STATUS_COLOR = { idle: 'var(--text-muted)', incoming: 'var(--warning)', ringing: 'var(--warning)', answered: 'var(--success)', error: 'var(--danger)' };
@@ -30,10 +31,12 @@ const NO_PHONE = { url: '', username: '', hasPassword: false };
  *   headerByColRef  – ref: col index -> lowercase header (to find time/outcome columns)
  *   headerTextRef   – ref: col index -> header text as typed (for the wrap-up labels)
  *   dropdowns       – header (lowercase) -> options, from Admin → Dropdowns
- *   callColumns     – admin mapping: { dialingTime, talkStartTime, endTime, outcome, wrapUp }
+ *   callColumns     – admin mapping: { dialingTime, ringTime, pickupTime, talkStartTime,
+ *                     endTime, dialingRounds, outcome, wrapUp }
  *                     wrapUp lists the columns asked after each call, in order.
  *   onSaveTimeToCell(row, col, value) – writes into the grid
  *   onSaveCells(row, [{ col, value }]) – writes several cells in one save
+ *   onFillRow(row, color) – fills the whole row (a complete PTP form: yellow)
  *   onCallEnded({ row, direction, talkDuration }) – lets the queue auto-advance
  *
  * Call history for the selected row slides out of the panel (History button).
@@ -55,8 +58,10 @@ function claimInboundLog(startedAt) {
 export default function Softphone({
   socket, spreadsheetId, sheetId, token,
   selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, headerTextRef, dropdowns = {}, callColumns = {},
-  onSaveTimeToCell, onSaveCells, onCallEnded,
-  getLead,              // row -> { name, phone } from the queue, for the call screen
+  onSaveTimeToCell, onSaveCells, onFillRow, onCallEnded,
+  resolveRow,           // (number, pickedRow) -> the row holding that number, or null
+  getCellValue,         // (row, col) -> the cell's value, undefined while not loaded
+  getLead,             // row -> { name, phone } from the queue, for the call screen
   outcomeOptions = [],  // call results the agent picks after a call
   queueCount,           // uncalled leads, shown on the Queue tab
   onCallbacksChanged,   // a callback was scheduled from the result step
@@ -64,7 +69,8 @@ export default function Softphone({
   children, // the Queue tab: the calling queue (one agent console)
 }) {
   // Tabs: Queue | Dialer (Call while talking, Result after) | History.
-  const [tab, setTab] = useState(children ? 'queue' : 'dialer');
+  // The Queue tab is always there; outside a spreadsheet it says so.
+  const [tab, setTab] = useState('queue');
   // After an outbound call from a row: the agent must pick a result before the next call.
   const [wrapUp, setWrapUp] = useState(null); // { row, number, talk } | null
   const [result, setResult] = useState('');
@@ -91,6 +97,21 @@ export default function Softphone({
     };
   }, [socket]);
   const [minimized, setMinimized] = useState(true); // docked in the toolbar until expanded
+  const [historyOpen, setHistoryOpen] = useState(false); // History drawer, left of the docked softphone
+  // On a spreadsheet the open softphone docks as a full-height column on the
+  // right (the sheet narrows, nothing hides behind it); its History opens as a
+  // drawer on the softphone's left edge.
+  const docked = !!spreadsheetId && !minimized;
+  const historyDocked = docked && historyOpen;
+  useEffect(() => {
+    document.body.classList.toggle('softphone-docked', docked);
+    document.body.classList.toggle('softphone-history-docked', historyDocked);
+    return () => document.body.classList.remove('softphone-docked', 'softphone-history-docked');
+  }, [docked, historyDocked]);
+  // Docking while the History tab is showing: History moves to its left panel.
+  useEffect(() => {
+    if (docked && tab === 'history') { setTab('queue'); setHistoryOpen(true); }
+  }, [docked, tab]);
   const [view, setView] = useState('dial'); // dial | settings (settings covers the tabs)
   const [status, setStatus] = useState('idle'); // idle | ringing | answered | error
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -145,39 +166,51 @@ export default function Softphone({
 
   // Writes `value` into every column of the call's row whose header matches
   // one of the admin's fragments for `field` (e.g. 'endTime').
+  // A call belongs to the sheet it was dialed from (`link`, captured at dial:
+  // its ids, header names and result form), so the agent can open another page
+  // mid-call. Writes go through the grid while that sheet is open here, else
+  // straight to the server.
+  const isOpenSheet = (link) => !!link && link.spreadsheetId === spreadsheetId && link.sheetId === sheetId;
+  const writeRow = (link, row, cells) => {
+    if (!link || row === null || row === undefined || !cells.length) return;
+    if (isOpenSheet(link) && onSaveCells) { onSaveCells(row, cells); return; }
+    fetch(`/api/spreadsheets/${link.spreadsheetId}/sheets/${link.sheetId}/cells`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cells: cells.map((c) => ({ row_index: row, col_index: c.col, value: c.value })) }),
+    }).catch(() => {});
+  };
+  // The cells of `link`'s row whose header matches one of the admin's fragments for `field`.
+  const cellsFor = (link, field, value) => {
+    const fragments = ((link && link.callColumns) || {})[field] || [];
+    return Object.entries((link && link.headers) || {})
+      .filter(([, header]) => fragments.some((f) => header.includes(f)))
+      .map(([col]) => ({ col: Number(col), value }));
+  };
   const fillColumn = (field, value) => {
-    if (!call.current.mine || call.current.row === null) return; // another tab's call, or inbound
-    const row = call.current.row ?? selectedRow;
-    const fragments = callColumns[field] || [];
-    if (!onSaveTimeToCell || row === null || row === undefined || !headerByColRef.current) return;
-    Object.entries(headerByColRef.current).forEach(([col, header]) => {
-      if (fragments.some((f) => header.includes(f))) onSaveTimeToCell(row, Number(col), value);
-    });
+    const c = call.current;
+    if (!c.mine || c.row === null || c.row === undefined) return; // another tab's call, inbound, or no row
+    writeRow(c.link, c.row, cellsFor(c.link, field, value));
   };
   const fillRef = useRef(fillColumn);
   fillRef.current = fillColumn;
+  const isOpenSheetRef = useRef(isOpenSheet);
+  isOpenSheetRef.current = isOpenSheet;
   // Same, for a row whose call has already ended (the result step).
-  const fillRow = (row, field, value) => {
-    const fragments = callColumns[field] || [];
-    if (!onSaveTimeToCell || !headerByColRef.current) return;
-    Object.entries(headerByColRef.current).forEach(([col, header]) => {
-      if (fragments.some((f) => header.includes(f))) onSaveTimeToCell(row, Number(col), value);
-    });
-  };
+  const fillRow = (link, row, field, value) => writeRow(link, row, cellsFor(link, field, value));
   const hasOutcomeColumn = (callColumns.outcome || []).length > 0;
-  const hasOutcomeRef = useRef(hasOutcomeColumn);
-  hasOutcomeRef.current = hasOutcomeColumn;
   const outcomeOptionsRef = useRef(outcomeOptions);
   outcomeOptionsRef.current = outcomeOptions;
 
   // The end-of-call form: the admin's wrap-up column names (Admin → Call
   // Settings), matched to this tab's headers. A column with a Dropdowns list
-  // gets a select; the others get a text field. The "result" field — matched
-  // from the Call outcome setting, else the first Call Result / Call Disposition
-  // column — is the one the queue waits for before it moves on.
-  const wrapUpFields = (() => {
+  // gets a select; the others get a text field. The Call outcome column (Call
+  // Result) is set by the softphone, so it is left out. The first Call
+  // Disposition column (else a "result" column) is the required pick the queue
+  // waits for before it moves on.
+  const sheetWrapUpFields = (() => {
     const names = Array.isArray(callColumns.wrapUp) ? callColumns.wrapUp : [];
-    const headers = headerByColRef.current || {};
+    const headers = (headerByColRef && headerByColRef.current) || {};
     const texts = (headerTextRef && headerTextRef.current) || {};
     const seen = new Set();
     const fields = [];
@@ -187,26 +220,19 @@ export default function Softphone({
       const entry = Object.entries(headers).find(([, h]) => h === key)
         || Object.entries(headers).find(([, h]) => h && (h.includes(key) || key.includes(h)));
       if (!entry) continue;
+      if ((callColumns.outcome || []).some((f) => entry[1].includes(f))) continue; // set by the softphone
       const col = Number(entry[0]);
       if (seen.has(col)) continue;
       seen.add(col);
       fields.push({ col, header: entry[1], label: texts[col] || name, options: dropdowns[entry[1]] || [] });
     }
-    const fragments = callColumns.outcome || [];
-    let outcomeIndex = fragments.length
-      ? fields.findIndex((f) => fragments.some((frag) => f.header.includes(frag)))
-      : -1;
+    let outcomeIndex = fields.findIndex((f) => /disposition/i.test(f.header));
     if (outcomeIndex < 0) outcomeIndex = fields.findIndex((f) => /result/i.test(f.header));
-    if (outcomeIndex < 0) outcomeIndex = fields.findIndex((f) => /disposition/i.test(f.header));
-    fields.forEach((f, i) => {
-      f.isOutcome = i === outcomeIndex;
-      // No Dropdowns list for the result column: offer the usual result list.
-      if (f.isOutcome && !f.options.length) f.options = outcomeOptions;
-    });
+    fields.forEach((f, i) => { f.isOutcome = i === outcomeIndex; });
     return fields;
   })();
-  const wrapUpFieldsRef = useRef(wrapUpFields);
-  wrapUpFieldsRef.current = wrapUpFields;
+  // The form on screen: the ended call's (from its sheet), else this sheet's.
+  const wrapUpFields = wrapUp && wrapUp.link ? wrapUp.link.fields : sheetWrapUpFields;
   const outcomeCol = wrapUpFields.find((f) => f.isOutcome) || null;
   const outcomeColRef = useRef(outcomeCol ? outcomeCol.col : null);
   outcomeColRef.current = outcomeCol ? outcomeCol.col : null;
@@ -219,6 +245,10 @@ export default function Softphone({
       setTab('dialer');
       if (data.phoneNumber) setRemoteParty(data.phoneNumber);
       call.current.startedAt = call.current.startedAt || data.startedAt;
+      if (!call.current.rangAt) { // ringing can be reported more than once per call
+        call.current.rangAt = Date.now();
+        fillRef.current('ringTime', clockTime());
+      }
     };
     const onIncoming = (data) => {
       setStatus('incoming');
@@ -243,7 +273,9 @@ export default function Softphone({
       setStatus('answered');
       call.current.answeredAt = data.answeredAt;
       startTimer(setTalkDuration);
-      fillRef.current('talkStartTime', clockTime(new Date(data.answeredAt || Date.now())));
+      const answered = clockTime(new Date(data.answeredAt || Date.now()));
+      fillRef.current('pickupTime', answered);
+      fillRef.current('talkStartTime', answered);
     };
     const onEnded = (data) => {
       clearInterval(timerRef.current);
@@ -263,20 +295,21 @@ export default function Softphone({
         insertLogRef.current(talk > 0 ? 'completed' : 'no_answer');
       }
       fillRef.current('endTime', clockTime(new Date(data.endedAt)));
-      fillRef.current('outcome', talk > 0 ? 'Completed' : 'No Answer');
+      fillRef.current('outcome', callResultFor({ answered: talk > 0 || !!call.current.answeredAt, rang: !!call.current.rangAt, agentHungUp: !!call.current.agentHungUp }));
       setStatus('idle');
-      const fromRow = mine && direction === 'outbound' && row !== null && row !== undefined;
-      const hasWrapUp = wrapUpFieldsRef.current.length > 0;
-      if (fromRow && (hasWrapUp || hasOutcomeRef.current)) {
+      const { link } = call.current;
+      const fromRow = mine && direction === 'outbound' && !!link && row !== null && row !== undefined;
+      if (fromRow && (link.fields.length > 0 || link.hasOutcome)) {
         // The result step: the queue moves on once the agent saves the form.
-        setWrapUp({ row, number: call.current.number, talk });
+        setWrapUp({ row, number: call.current.number, talk, link });
         // Not answered: pre-pick "No Answer" (if the list has it), one click to save.
-        setResult(talk > 0 ? '' : (outcomeOptionsRef.current.find((o) => /no\s*answer/i.test(o)) || ''));
+        const required = link.fields.find((f) => f.isOutcome);
+        setResult(talk > 0 ? '' : ((required ? required.options : outcomeOptionsRef.current).find((o) => /no[\s_]*answer/i.test(o)) || ''));
         setFieldValues({});
         setCallbackAt(null);
         setTab('dialer');
       } else {
-        if (fromRow && onCallEndedRef.current) onCallEndedRef.current({ row, direction, talkDuration: talk });
+        if (fromRow && isOpenSheetRef.current(link) && onCallEndedRef.current) onCallEndedRef.current({ row, direction, talkDuration: talk });
         setNotes('');
       }
       call.current = {}; // the next call's events must not look like this tab's
@@ -294,8 +327,11 @@ export default function Softphone({
 
   const emit = (event, data) => socket && socket.emit(event, data);
 
-  const dial = (rawNumber = phoneNumber, row = selectedRow) => {
+  const dial = (rawNumber = phoneNumber, pickedRow = selectedRow) => {
     const number = String(rawNumber || '').trim();
+    // Times and the result go to the row holding the dialed number (a typed
+    // number may belong to another row, or to none).
+    const row = resolveRow ? resolveRow(number, pickedRow) : pickedRow;
     if (!number || !phoneReady || status !== 'idle') return;
     if (wrapUp) {
       setTab('dialer');
@@ -306,16 +342,33 @@ export default function Softphone({
     }
     lastLogIdRef.current = null;
     setNotes('');
-    call.current = { number, row, spreadsheetId, sheetId, direction: 'outbound', startedAt: new Date().toISOString(), mine: true };
+    const link = spreadsheetId && sheetId ? {
+      spreadsheetId, sheetId, headers: { ...((headerByColRef && headerByColRef.current) || {}) }, fields: sheetWrapUpFields, hasOutcome: hasOutcomeColumn, callColumns,
+    } : null;
+    call.current = { number, row, spreadsheetId, sheetId, link, direction: 'outbound', startedAt: new Date().toISOString(), mine: true };
     setRemoteParty(number);
     setPhoneNumber(number);
     emit('call:dial', { phoneNumber: number, spreadsheetId, sheetId, rowIndex: row });
     fillColumn('dialingTime', clockTime());
+    countDialingRound(row);
+  };
+  // Dialing Rounds: one more than the cell holds. Skipped while the row's cells
+  // aren't loaded, so an unknown count is never reset to 1.
+  const countDialingRound = (row) => {
+    const fragments = callColumns.dialingRounds || [];
+    if (!fragments.length || !getCellValue || !onSaveTimeToCell || row === null || row === undefined || !headerByColRef || !headerByColRef.current) return;
+    Object.entries(headerByColRef.current).forEach(([col, header]) => {
+      if (!fragments.some((f) => header.includes(f))) return;
+      const current = getCellValue(row, Number(col));
+      if (current === undefined) return;
+      onSaveTimeToCell(row, Number(col), String((parseInt(current, 10) || 0) + 1));
+    });
   };
   const handleDial = () => dial();
   // If the server never answers (connection lost), end the call here after 8s
   // so the softphone isn't stuck "in call".
   const handleHangup = () => {
+    call.current.agentHungUp = true; // for the Call Result: Hang_up_by_Agent
     emit('call:hangup', {});
     clearTimeout(hangupTimerRef.current);
     hangupTimerRef.current = setTimeout(() => {
@@ -381,9 +434,11 @@ export default function Softphone({
   // Saves the result step: every filled wrap-up column into its mapped cell,
   // the note onto the call log, an optional callback; then the queue moves on.
   const saveResult = async (dialNext) => {
-    const fields = wrapUpFieldsRef.current;
+    if (!wrapUp || savingResult) return;
+    const { link } = wrapUp;
+    const fields = link.fields;
     const needsResult = fields.length === 0 || outcomeColRef.current !== null;
-    if (!wrapUp || (needsResult && !result) || savingResult) return;
+    if (needsResult && !result) return;
     setSavingResult(true);
     const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const cells = [];
@@ -391,15 +446,13 @@ export default function Softphone({
       const value = (f.isOutcome ? result : (fieldValues[f.col] || '')).trim();
       if (value) cells.push({ col: f.col, value });
     });
-    if (cells.length) {
-      if (onSaveCells) onSaveCells(wrapUp.row, cells);
-      else cells.forEach((c) => onSaveTimeToCell(wrapUp.row, c.col, c.value));
-    } else if (fields.length === 0) {
-      fillRow(wrapUp.row, 'outcome', result);
-    }
+    if (cells.length) writeRow(link, wrapUp.row, cells);
+    else if (fields.length === 0) fillRow(link, wrapUp.row, 'outcome', result);
+    // shortcut: the PTP row colour needs the sheet's grid, so it is skipped when the call's sheet isn't open; open it to colour by hand.
+    if (onFillRow && isOpenSheet(link) && isCompletePtp(fields, (f) => (f.isOutcome ? result : fieldValues[f.col]))) onFillRow(wrapUp.row, PTP_FILL);
     const jobs = [];
     if (lastLogIdRef.current) {
-      jobs.push(fetch(`/api/spreadsheets/${spreadsheetId}/call-logs/${lastLogIdRef.current}`, {
+      jobs.push(fetch(`/api/spreadsheets/${link.spreadsheetId}/call-logs/${lastLogIdRef.current}`, {
         method: 'PUT', headers: auth, body: JSON.stringify({ notes }),
       }));
     }
@@ -407,7 +460,7 @@ export default function Softphone({
       jobs.push(fetch('/api/scheduled-calls', {
         method: 'POST',
         headers: auth,
-        body: JSON.stringify({ spreadsheetId, sheetId, rowIndex: wrapUp.row, phone_number: wrapUp.number, call_at: callbackAt.toISOString(), notes: notes || null }),
+        body: JSON.stringify({ spreadsheetId: link.spreadsheetId, sheetId: link.sheetId, rowIndex: wrapUp.row, phone_number: wrapUp.number, call_at: callbackAt.toISOString(), notes: notes || null }),
       }).then((r) => { if (!r.ok) throw new Error('callback'); if (onCallbacksChanged) onCallbacksChanged(); }));
     }
     const failed = (await Promise.allSettled(jobs)).some((j) => j.status === 'rejected' || (j.value && j.value.ok === false));
@@ -420,8 +473,8 @@ export default function Softphone({
     setWrapUp(null);
     setNotes('');
     setFieldValues({});
-    if (onCallEndedRef.current) onCallEndedRef.current({ row: done.row, direction: 'outbound', talkDuration: done.talk, outcome: result, dialNext });
-    if (!dialNext && children) setTab('queue');
+    if (isOpenSheet(link) && onCallEndedRef.current) onCallEndedRef.current({ row: done.row, direction: 'outbound', talkDuration: done.talk, outcome: result, dialNext });
+    if (!dialNext) setTab('queue');
   };
 
   const inCall = status === 'incoming' || status === 'ringing' || status === 'answered';
@@ -443,8 +496,9 @@ export default function Softphone({
 
   // Minimized: a compact chip docked in the spreadsheet toolbar.
   const chipState = wrapUp ? 'wrapup' : inCall ? status : notSetUp ? 'setup' : 'idle';
+  // Minimized: a chip docked in the sheet toolbar, or in the page header elsewhere.
   if (minimized && dockEl && dockEl.current) {
-    return createPortal(
+    const chip = (
       <div className={`softphone-minibar chip-${chipState}`}>
         <span className="softphone-minibar-phone"><Phone size={13} /></span>
         <span className="softphone-minibar-label">{notSetUp && !inCall ? 'Set up phone' : 'Softphone'}</span>
@@ -455,13 +509,13 @@ export default function Softphone({
           <button className="softphone-minibar-btn hangup" onClick={handleHangup} title="End call" aria-label="End call"><PhoneOff size={13} /></button>
         )}
         <button className="softphone-minibar-btn" onClick={() => setMinimized(false)} title="Expand softphone" aria-label="Expand softphone"><Maximize2 size={13} /></button>
-      </div>,
-      dockEl.current
+      </div>
     );
+    return createPortal(chip, dockEl.current);
   }
 
   const tabs = [
-    ...(children ? [['queue', <><ListOrdered size={13} /> Queue{queueCount > 0 && <span className="softphone-tab-count" title={`${queueCount.toLocaleString()} uncalled`}>{queueCount >= 10000 ? `${Math.round(queueCount / 1000)}k` : queueCount.toLocaleString()}</span>}</>]] : []),
+    ['queue', <><ListOrdered size={13} /> Queue{children && queueCount > 0 && <span className="softphone-tab-count" title={`${queueCount.toLocaleString()} uncalled`}>{queueCount >= 10000 ? `${Math.round(queueCount / 1000)}k` : queueCount.toLocaleString()}</span>}</>],
     ['dialer', <><Phone size={13} /> {dialerTabLabel}</>],
     ['history', <><History size={13} /> History</>],
   ];
@@ -469,11 +523,11 @@ export default function Softphone({
   return (
     <div
       ref={panelRef}
-      className={`softphone-panel tabbed state-${chipState}${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}`}
-      style={{ left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}
+      className={`softphone-panel tabbed state-${chipState}${minimized ? ' minimized' : ''}${dragging ? ' dragging' : ''}${docked ? ' docked' : ''}`}
+      style={docked ? undefined : { left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}
     >
-      {/* Header (drag handle) */}
-      <div className="softphone-header" onMouseDown={onDragStart} style={{ cursor: dragging ? 'grabbing' : 'grab' }}>
+      {/* Header (drag handle, except when docked) */}
+      <div className="softphone-header" onMouseDown={docked ? undefined : onDragStart} style={{ cursor: docked ? 'default' : dragging ? 'grabbing' : 'grab' }}>
         <div className="softphone-title">
           <span className="softphone-title-icon"><Phone size={14} /></span>
           <span className="softphone-title-text">Softphone</span>
@@ -506,9 +560,9 @@ export default function Softphone({
               <button
                 key={key}
                 role="tab"
-                aria-selected={tab === key}
-                className={`softphone-tab${tab === key ? ' active' : ''}${key === 'dialer' && (wrapUp || inCall) ? ' attention' : ''}`}
-                onClick={() => setTab(key)}
+                aria-selected={key === 'history' && docked ? historyOpen : tab === key}
+                className={`softphone-tab${(key === 'history' && docked ? historyOpen : tab === key) ? ' active' : ''}${key === 'dialer' && (wrapUp || inCall) ? ' attention' : ''}`}
+                onClick={() => (key === 'history' && docked ? setHistoryOpen((o) => !o) : setTab(key))}
               >
                 {content}
               </button>
@@ -519,7 +573,9 @@ export default function Softphone({
           {flash && <div className="softphone-sms-msg">{flash}</div>}
 
           {/* Queue: kept mounted (hidden) so it can move on after a call from any tab. */}
-          {children && <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue'}>{children}</div>}
+          <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue'}>
+            {children || <p className="softphone-empty">No spreadsheet available.</p>}
+          </div>
 
           {tab === 'dialer' && (
             <div className="softphone-tabbody">
@@ -560,6 +616,10 @@ export default function Softphone({
                                 {value && !f.options.includes(value) && <option value={value}>{value}</option>}
                                 {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
                               </select>
+                            ) : /date/i.test(f.header) ? (
+                              <input type="date" value={isoDate(value)} onChange={(e) => setValue(sheetDate(e.target.value))} />
+                            ) : /amount/i.test(f.header) ? (
+                              <input type="number" inputMode="decimal" min="0" step="0.01" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0.00" />
                             ) : (
                               <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Type…" />
                             )}
@@ -672,7 +732,29 @@ export default function Softphone({
             </div>
           )}
 
-          {tab === 'history' && (
+          {tab === 'history' && !spreadsheetId && (
+            <div className="softphone-tabbody softphone-history">
+              <p className="softphone-empty">Open a spreadsheet to see its call history.</p>
+            </div>
+          )}
+          {/* The drawer is part of the softphone: it hangs off its left edge. */}
+          {historyDocked && (
+            <aside className="softphone-history-dock" aria-label="Call history">
+              <CallHistory
+                spreadsheetId={spreadsheetId}
+                sheetId={sheetId}
+                rowIndex={selectedRow}
+                token={token}
+                refreshKey={logsVersion}
+                onClose={() => setHistoryOpen(false)}
+                onCallback={(number) => {
+                  setTab('dialer');
+                  setPhoneNumber(number);
+                }}
+              />
+            </aside>
+          )}
+          {tab === 'history' && spreadsheetId && !docked && (
             <div className="softphone-tabbody softphone-history">
               <CallHistory
                 spreadsheetId={spreadsheetId}
@@ -680,7 +762,7 @@ export default function Softphone({
                 rowIndex={selectedRow}
                 token={token}
                 refreshKey={logsVersion}
-                onClose={() => setTab(children ? 'queue' : 'dialer')}
+                onClose={() => setTab('queue')}
                 onCallback={(number) => {
                   setTab('dialer');
                   setPhoneNumber(number);

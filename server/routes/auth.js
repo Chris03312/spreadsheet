@@ -3,46 +3,52 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const pool = require('../db/pool');
-const { authenticate, requireRole } = require('../middleware/auth');
+const { authenticate, requireRole, isSystemAdminUser } = require('../middleware/auth');
 const { checkCallgate, registerCallgateWebhooks } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
 const { matchCampaigns } = require('../lib/campaignNames');
+const { can, effective, cleanPrivileges, DENIED } = require('../lib/privileges');
 
 const router = express.Router();
 const ROLES = ['admin', 'agent'];
-const USER_FIELDS = 'id, username, full_name, email, role, created_at';
+const USER_FIELDS = 'id, username, full_name, email, role, created_at, must_change_password, is_system_admin, privileges';
+// What the browser gets: the account plus its resolved privileges (user.can).
+const withCan = (user) => ({ ...user, can: effective(user) });
 const cleanFullName = (v) => (v === undefined ? undefined : String(v ?? '').trim().slice(0, 100) || null);
 
-// Access tokens are short; the browser silently refreshes them with a
-// long-lived, rotating refresh token kept in the sessions map.
-const ACCESS_TTL = '8h';
-const REFRESH_DAYS = 30;
+// A session lasts 8 hours from sign-in. Refreshes rotate the tokens but keep
+// the sign-in's end time, so only signing in again starts a new 8 hours.
+const SESSION_HOURS = 8;
 
 // Account changes by an admin (role, name) apply at the user's next sign-in:
 // the role and name are fixed in the session at sign-in and carried through
 // refreshes (refresh_tokens.profile). See middleware/auth.js.
-function signToken(user) {
+function signToken(user, expiresAt) {
+  const seconds = Math.max(1, Math.floor((new Date(expiresAt) - Date.now()) / 1000));
   return jwt.sign(
     { id: user.id, username: user.username, role: user.role, full_name: user.full_name ?? null },
     process.env.JWT_SECRET,
-    { expiresIn: ACCESS_TTL }
+    { expiresIn: seconds }
   );
 }
 
 const hashRefresh = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-async function issueRefreshToken(user) {
+// expiresAt: the session's end (carried on refresh); null starts a new session.
+async function issueRefreshToken(user, expiresAt) {
   const token = crypto.randomBytes(32).toString('hex');
-  await pool.query(
+  const { rows } = await pool.query(
     `INSERT INTO refresh_tokens (user_id, token_hash, expires_at, profile)
-     VALUES ($1, $2, NOW() + ($3 || ' days')::interval, $4)`,
-    [user.id, hashRefresh(token), REFRESH_DAYS, JSON.stringify({ role: user.role, full_name: user.full_name ?? null })]
+     VALUES ($1, $2, COALESCE($5::timestamptz, NOW() + ($3 || ' hours')::interval), $4)
+     RETURNING expires_at`,
+    [user.id, hashRefresh(token), SESSION_HOURS, JSON.stringify({ role: user.role, full_name: user.full_name ?? null }), expiresAt ?? null]
   );
-  return token;
+  return { token, expiresAt: rows[0].expires_at };
 }
 
-async function authPayload(user) {
-  return { user, token: signToken(user), refreshToken: await issueRefreshToken(user) };
+async function authPayload(user, expiresAt = null) {
+  const refresh = await issueRefreshToken(user, expiresAt);
+  return { user: withCan(user), token: signToken(user, refresh.expiresAt), refreshToken: refresh.token };
 }
 
 // Simple in-memory login throttle. One server process is enough for this app;
@@ -144,14 +150,14 @@ router.post('/refresh', async (req, res) => {
     const { rows } = await pool.query(
       `DELETE FROM refresh_tokens
        WHERE token_hash = $1 AND expires_at > NOW()
-       RETURNING user_id, profile`,
+       RETURNING user_id, profile, expires_at`,
       [hashRefresh(token)]
     );
     if (!rows.length) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     const result = await pool.query(`SELECT ${USER_FIELDS} FROM users WHERE id = $1`, [rows[0].user_id]);
     if (!result.rows.length) return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     // Keep the role and name this session signed in with (sessions from before this change have none).
-    res.json(await authPayload({ ...result.rows[0], ...(rows[0].profile || {}) }));
+    res.json(await authPayload({ ...result.rows[0], ...(rows[0].profile || {}) }, rows[0].expires_at));
   } catch (err) {
     console.error('Refresh error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -175,8 +181,34 @@ router.post('/logout', async (req, res) => {
 router.get('/me', authenticate, async (req, res) => {
   try {
     const result = await pool.query(`SELECT ${USER_FIELDS} FROM users WHERE id = $1`, [req.user.id]);
-    res.json({ ...result.rows[0], role: req.user.role, full_name: req.user.full_name }); // this session's role and name
+    res.json(withCan({ ...result.rows[0], role: req.user.role, full_name: req.user.full_name })); // this session's role and name
   } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The signed-in user changes their own password (required after an admin set it).
+// Body: { current_password, new_password }.
+// shortcut: only the app screen enforces the change; the API doesn't block other calls until then.
+router.post('/me/password', authenticate, async (req, res) => {
+  try {
+    const current = String(req.body.current_password ?? '');
+    const next = String(req.body.new_password ?? '');
+    if (next.length < 6) return res.status(400).json({ error: 'The new password must be at least 6 characters.' });
+    if (next.length > 200) return res.status(400).json({ error: 'The new password is too long.' });
+    const { rows } = await pool.query('SELECT password FROM users WHERE id = $1', [req.user.id]);
+    if (!rows.length || !(await bcrypt.compare(current, rows[0].password))) {
+      return res.status(400).json({ error: 'Your current password is wrong.' });
+    }
+    if (current === next) return res.status(400).json({ error: 'Pick a password different from the current one.' });
+    await pool.query(
+      `UPDATE users SET password = $1, must_change_password = false,
+              password_enc = CASE WHEN role = 'agent' THEN $3 END WHERE id = $2`,
+      [await bcrypt.hash(next, 10), req.user.id, encryptSecret(next)]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Change password error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });
@@ -255,15 +287,75 @@ router.get('/users', admin, async (req, res) => {
               COALESCE(callgate_url, '') <> '' AS has_phone
        FROM users ORDER BY created_at DESC`
     );
-    res.json(result.rows);
+    res.json(result.rows.map(withCan));
   } catch (err) {
     res.status(500).json({ error: 'Server error.' });
   }
 });
 
 // Update a user's role, full name and/or password (blank password = unchanged).
+// The System Administrator's account is changed only by itself, and never deleted.
+async function isSystemAdmin(userId) {
+  const { rows } = await pool.query('SELECT is_system_admin FROM users WHERE id = $1', [userId]);
+  return !!(rows[0] && rows[0].is_system_admin);
+}
+
+// An agent's current password, for the System Administrator only (Admin → Users → Edit → Show).
+// { password: null } when it was set before passwords were kept (they appear after the next change).
+router.get('/users/:userId/password', admin, async (req, res) => {
+  try {
+    if (!(await isSystemAdminUser(req.user.id))) {
+      return res.status(403).json({ error: 'Only the System Administrator can see passwords.' });
+    }
+    const { rows: [target] } = await pool.query('SELECT username, role, password_enc FROM users WHERE id = $1', [req.params.userId]);
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    if (target.role !== 'agent') return res.status(403).json({ error: 'Only agent passwords can be shown.' });
+    console.log(`[Auth] ${req.user.username} viewed the password of ${target.username}`);
+    res.json({ password: target.password_enc ? decryptSecret(target.password_enc) : null });
+  } catch (err) {
+    console.error('Show password error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Clears an agent's phone (CallGate) setup so they set it up again. A new hook
+// token stops the old phone's call events from still being accepted.
+router.delete('/users/:userId/callgate', admin, async (req, res) => {
+  try {
+    if (!can(req.user, 'manage_users')) return res.status(403).json({ error: DENIED.manage_users });
+    const { rowCount } = await pool.query(
+      `UPDATE users SET callgate_url = NULL, callgate_user = NULL, callgate_password = NULL,
+              callgate_hook_token = replace(gen_random_uuid()::text, '-', '')
+       WHERE id = $1 AND role = 'agent'`,
+      [req.params.userId]
+    );
+    if (!rowCount) return res.status(404).json({ error: 'Agent not found.' });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset phone error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
 router.put('/users/:userId', admin, async (req, res) => {
   try {
+    if (Number(req.params.userId) !== req.user.id && await isSystemAdmin(req.params.userId)) {
+      return res.status(403).json({ error: 'Only the System Administrator can change this account.' });
+    }
+    const ownAccount = Number(req.params.userId) === req.user.id;
+    if (!ownAccount && !can(req.user, 'manage_users')) return res.status(403).json({ error: DENIED.manage_users });
+    if (req.body.privileges !== undefined && !req.user.is_system_admin) {
+      return res.status(403).json({ error: 'Only the System Administrator can change privileges.' });
+    }
+    // Admin accounts (other than your own) and making someone an admin: System Administrator only.
+    if (!(await isSystemAdminUser(req.user.id))) {
+      const { rows: [target] } = await pool.query('SELECT role FROM users WHERE id = $1', [req.params.userId]);
+      const otherAdmin = target && target.role === 'admin' && Number(req.params.userId) !== req.user.id;
+      const promoting = req.body.role === 'admin' && !(target && target.role === 'admin');
+      if (otherAdmin || promoting) {
+        return res.status(403).json({ error: 'Only the System Administrator can change admin accounts.' });
+      }
+    }
     const { role } = req.body;
     const fullName = cleanFullName(req.body.full_name);
     const newPassword = req.body.password ? String(req.body.password) : '';
@@ -274,7 +366,12 @@ router.put('/users/:userId', admin, async (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters.' });
     }
     if (newPassword) {
-      const changed = await pool.query('UPDATE users SET password = $1 WHERE id = $2', [await bcrypt.hash(newPassword, 10), req.params.userId]);
+      // An admin-set password is temporary: the user picks their own at next sign-in.
+      const changed = await pool.query(
+        `UPDATE users SET password = $1, must_change_password = true,
+                password_enc = CASE WHEN role = 'agent' THEN $3 END WHERE id = $2`,
+        [await bcrypt.hash(newPassword, 10), req.params.userId, encryptSecret(newPassword)]
+      );
       if (!changed.rowCount) return res.status(404).json({ error: 'User not found.' });
       // Signed-in sessions of that user end at their next token refresh.
       await pool.query('DELETE FROM refresh_tokens WHERE user_id = $1', [req.params.userId]);
@@ -282,16 +379,24 @@ router.put('/users/:userId', admin, async (req, res) => {
     if (role !== undefined && Number(req.params.userId) === req.user.id && role !== 'admin') {
       return res.status(400).json({ error: 'You cannot remove your own admin role.' });
     }
+    // Privileges are kept per role: only the (new) role's switches are stored.
+    let privileges = null;
+    if (req.body.privileges !== undefined) {
+      const { rows: [target] } = await pool.query('SELECT role FROM users WHERE id = $1', [req.params.userId]);
+      if (!target) return res.status(404).json({ error: 'User not found.' });
+      privileges = JSON.stringify(cleanPrivileges(role || target.role, req.body.privileges));
+    }
     const result = await pool.query(
       `UPDATE users
        SET role = COALESCE($1, role),
-           full_name = CASE WHEN $3 THEN $4 ELSE full_name END
+           full_name = CASE WHEN $3 THEN $4 ELSE full_name END,
+           privileges = COALESCE($5::jsonb, privileges)
        WHERE id = $2
        RETURNING ${USER_FIELDS}`,
-      [role ?? null, req.params.userId, fullName !== undefined, fullName ?? null]
+      [role ?? null, req.params.userId, fullName !== undefined, fullName ?? null, privileges]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found.' });
-    res.json(result.rows[0]);
+    res.json(withCan(result.rows[0]));
   } catch (err) {
     if (duplicateError(err, res)) return;
     console.error('Update user error:', err);
@@ -301,6 +406,7 @@ router.put('/users/:userId', admin, async (req, res) => {
 
 router.post('/admin/create-user', admin, async (req, res) => {
   try {
+    if (!can(req.user, 'manage_users')) return res.status(403).json({ error: DENIED.manage_users });
     const { username, password, role } = req.body;
     if (!username || !password) {
       return res.status(400).json({ error: 'Username and password are required.' });
@@ -311,11 +417,16 @@ router.post('/admin/create-user', admin, async (req, res) => {
     if (!ROLES.includes(role)) {
       return res.status(400).json({ error: 'Invalid role.' });
     }
+    if (role === 'admin' && !(await isSystemAdminUser(req.user.id))) {
+      return res.status(403).json({ error: 'Only the System Administrator can add admins.' });
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
     const result = await pool.query(
-      `INSERT INTO users (username, full_name, email, password, role)
-       VALUES ($1, $2, $3, $4, $5) RETURNING ${USER_FIELDS}`,
-      [String(username).trim(), cleanFullName(req.body.full_name) ?? null, optionalEmail(req.body.email), hashedPassword, role]
+      `INSERT INTO users (username, full_name, email, password, role, must_change_password, password_enc)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${USER_FIELDS}`,
+      // Change password at first sign-in: on unless the form unticked it.
+      [String(username).trim(), cleanFullName(req.body.full_name) ?? null, optionalEmail(req.body.email), hashedPassword, role, req.body.must_change_password !== false,
+        role === 'agent' ? encryptSecret(String(password)) : null]
     );
     res.status(201).json(result.rows[0]);
   } catch (err) {
@@ -331,7 +442,9 @@ router.post('/admin/create-user', admin, async (req, res) => {
 // campaign name skips the row; existing usernames are skipped (never
 // overwritten). Returns { created: [user], skipped: [{ row, username, reason }] }.
 const IMPORT_MAX_USERS = 500;
+const FIRST_LOGIN = { '': true, yes: true, y: true, true: true, '1': true, no: false, n: false, false: false, '0': false };
 router.post('/admin/import-users', admin, async (req, res) => {
+  if (!can(req.user, 'manage_users')) return res.status(403).json({ error: DENIED.manage_users });
   const list = Array.isArray(req.body && req.body.users) ? req.body.users : null;
   if (!list || !list.length) return res.status(400).json({ error: 'The file has no users.' });
   if (list.length > IMPORT_MAX_USERS) return res.status(400).json({ error: `Import at most ${IMPORT_MAX_USERS} users at a time.` });
@@ -339,6 +452,13 @@ router.post('/admin/import-users', admin, async (req, res) => {
   let campaigns;
   try {
     campaigns = (await pool.query('SELECT id, name FROM campaigns')).rows;
+  } catch (err) {
+    console.error('Import users error:', err);
+    return res.status(500).json({ error: 'Server error while importing.' });
+  }
+  let canAddAdmins;
+  try {
+    canAddAdmins = await isSystemAdminUser(req.user.id);
   } catch (err) {
     console.error('Import users error:', err);
     return res.status(500).json({ error: 'Server error while importing.' });
@@ -353,16 +473,21 @@ router.post('/admin/import-users', admin, async (req, res) => {
     const role = String((u && u.role) || 'agent').trim().toLowerCase();
     const password = String((u && u.password) ?? '');
     const { ids: campaignIds, unknown } = matchCampaigns(u && u.campaigns, campaigns);
+    // First Login: yes (or blank) = change the password at first sign-in, no = keep it.
+    const firstLoginRaw = String((u && u.first_login) ?? '').trim().toLowerCase();
+    const firstLogin = FIRST_LOGIN[firstLoginRaw];
     let reason = null;
     if (!username) reason = 'Username is empty.';
     else if (username.length > 100) reason = 'Username is too long.';
     else if (seen.has(username.toLowerCase())) reason = 'Same username twice in the file.';
     else if (!ROLES.includes(role)) reason = 'Role must be agent or admin.';
+    else if (role === 'admin' && !canAddAdmins) reason = 'Only the System Administrator can add admins.';
     else if (password.length < 6) reason = 'Password must be at least 6 characters.';
     else if (role === 'agent' && !fullName) reason = 'Agents need a full name.';
     else if (unknown.length) reason = `No campaign named ${unknown.map((n) => `"${n}"`).join(', ')}.`;
+    else if (firstLogin === undefined) reason = 'First Login must be yes or no.';
     if (reason) skipped.push({ row, username, reason });
-    else { seen.add(username.toLowerCase()); valid.push({ row, username, fullName, role, password, campaignIds }); }
+    else { seen.add(username.toLowerCase()); valid.push({ row, username, fullName, role, password, campaignIds, firstLogin }); }
   });
 
   try {
@@ -378,9 +503,9 @@ router.post('/admin/import-users', admin, async (req, res) => {
       try {
         await client.query('BEGIN');
         const { rows } = await client.query(
-          `INSERT INTO users (username, full_name, password, role) VALUES ($1, $2, $3, $4)
+          `INSERT INTO users (username, full_name, password, role, must_change_password, password_enc) VALUES ($1, $2, $3, $4, $5, $6)
            ON CONFLICT DO NOTHING RETURNING ${USER_FIELDS}`,
-          [v.username, v.fullName, hashed, v.role]
+          [v.username, v.fullName, hashed, v.role, v.firstLogin, v.role === 'agent' ? encryptSecret(v.password) : null]
         );
         if (rows[0] && v.campaignIds.length) {
           await client.query(
@@ -408,8 +533,16 @@ router.post('/admin/import-users', admin, async (req, res) => {
 
 router.delete('/users/:userId', admin, async (req, res) => {
   try {
+    if (!can(req.user, 'manage_users')) return res.status(403).json({ error: DENIED.manage_users });
     if (Number(req.params.userId) === req.user.id) {
       return res.status(400).json({ error: 'Cannot delete your own account.' });
+    }
+    if (await isSystemAdmin(req.params.userId)) {
+      return res.status(403).json({ error: 'The System Administrator account cannot be deleted.' });
+    }
+    if (!(await isSystemAdminUser(req.user.id))) {
+      const { rows: [target] } = await pool.query('SELECT role FROM users WHERE id = $1', [req.params.userId]);
+      if (target && target.role === 'admin') return res.status(403).json({ error: 'Only the System Administrator can delete admin accounts.' });
     }
     const result = await pool.query('DELETE FROM users WHERE id = $1 RETURNING id', [req.params.userId]);
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found.' });

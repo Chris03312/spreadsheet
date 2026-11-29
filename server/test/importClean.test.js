@@ -44,4 +44,20 @@ assert.strictEqual(leads.length, 25000);
 assert.strictEqual(new Set(leads).size, 25000);
 assert.strictEqual(limited[1].cells.find((c) => c.row === 1).value, 'lead 10000');
 
+// Formatting and column widths survive cleanup, and split with their rows.
+{
+  const styles = [{ row: 0, col: 0, bold: true }, { row: 3, col: 0, background: '#FFFF00' }];
+  const kept = prepareImportSheets([{ name: 'S', cells, styles, colWidths: { 0: 120 } }], []).sheets[0];
+  assert.deepStrictEqual(kept.styles, styles);
+  assert.deepStrictEqual(kept.colWidths, { 0: 120 });
+  const split = prepareImportSheets([{ name: 'S', cells, styles, colWidths: { 0: 120 } }], [], 3).sheets;
+  assert.deepStrictEqual(split.map((s) => s.styles), [
+    [{ row: 0, col: 0, bold: true }],
+    [{ row: 0, col: 0, bold: true }, { row: 1, col: 0, background: '#FFFF00' }], // row 3 -> tab 2, row 1
+    [{ row: 0, col: 0, bold: true }],
+    [{ row: 0, col: 0, bold: true }],
+  ]);
+  split.forEach((s) => assert.deepStrictEqual(s.colWidths, { 0: 120 }));
+}
+
 console.log('import split tests passed');

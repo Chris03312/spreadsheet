@@ -35,12 +35,12 @@
   --warning-soft: #fffbeb;
   --warning-border: #fde68a;
 
-  --radius: 10px;
-  --radius-lg: 16px;
+  --radius: 9px;
+  --radius-lg: 14.5px;
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 4px 10px rgba(15, 23, 42, 0.06), 0 2px 4px rgba(15, 23, 42, 0.05);
-  --shadow-lg: 0 14px 34px rgba(15, 23, 42, 0.1), 0 4px 10px rgba(15, 23, 42, 0.06);
+  --shadow-sm: 0 1px 2.5px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 3.5px 9px rgba(15, 23, 42, 0.06), 0 2px 3.5px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 12.5px 30.5px rgba(15, 23, 42, 0.1), 0 3.5px 9px rgba(15, 23, 42, 0.06);
 
   --transition-fast: 150ms ease;
   --transition-base: 200ms ease;
@@ -63,6 +63,7 @@ body {
 
 body {
   font-family: var(--font-sans);
+  font-size: 13px; /* the browser's 16px, at the app's 90% scale (all sizes in these files were scaled to 90%) */
   background-color: var(--bg);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
@@ -93,8 +94,8 @@ button {
 }
 
 *::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
 }
 
 *::-webkit-scrollbar-track {
@@ -103,7 +104,7 @@ button {
 
 *::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 3px;
+  border-radius: 2.5px;
 }
 
 *::-webkit-scrollbar-thumb:hover {
@@ -118,16 +119,16 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 9px;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
 }
 
 .loading::before {
   content: '';
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border: 2px solid var(--border);
   border-top-color: var(--accent);
   border-radius: 50%;
@@ -160,18 +161,18 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 21.5px;
   background: var(--bg);
 }
 
 .auth-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 378px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
-  padding: 40px 36px 32px;
+  padding: 36px 32.5px 29px;
   position: relative;
   animation: authCardIn 300ms var(--ease-pop);
 }
@@ -179,7 +180,7 @@ button {
 @keyframes authCardIn {
   from {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translateY(14.5px);
   }
   to {
     opacity: 1;
@@ -193,22 +194,22 @@ button {
   top: 0;
   left: 0;
   right: 0;
-  height: 3px;
+  height: 2.5px;
   background: var(--accent);
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 .auth-logo {
-  width: 52px;
-  height: 52px;
-  margin: 0 auto 20px;
+  width: 47px;
+  height: 47px;
+  margin: 0 auto 18px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--accent);
   color: #fff;
   border-radius: var(--radius);
-  font-size: 22px;
+  font-size: 18px;
   animation: logoPop 400ms var(--ease-pop);
 }
 
@@ -220,7 +221,7 @@ button {
 
 .auth-card h1 {
   text-align: center;
-  font-size: 20px;
+  font-size: 16.5px;
   font-weight: 600;
   color: var(--text);
 }
@@ -228,30 +229,30 @@ button {
 .auth-card .subtitle {
   text-align: center;
   color: var(--text-muted);
-  font-size: 13px;
-  margin: 6px 0 28px;
+  font-size: 11px;
+  margin: 5.5px 0 25px;
 }
 
 /* ============================================
    Forms
    ============================================ */
 .form-group {
-  margin-bottom: 16px;
+  margin-bottom: 14.5px;
 }
 
 .form-group label {
   display: block;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
-  margin-bottom: 6px;
+  margin-bottom: 5.5px;
 }
 
 .form-group input,
 .form-group select {
   width: 100%;
-  padding: 10px 14px;
-  font-size: 14px;
+  padding: 9px 12.5px;
+  font-size: 11.5px;
   font-family: var(--font-sans);
   color: var(--text);
   background: var(--surface);
@@ -273,7 +274,7 @@ button {
 .form-group select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
 }
 
 /* ============================================
@@ -283,11 +284,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 10px 18px;
+  gap: 5.5px;
+  padding: 9px 16px;
   border: 1px solid transparent;
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1.2;
   cursor: pointer;
@@ -348,9 +349,9 @@ button {
 }
 
 .btn-sm {
-  padding: 7px 12px;
-  font-size: 12px;
-  border-radius: 8px;
+  padding: 6.5px 11px;
+  font-size: 10px;
+  border-radius: 7px;
 }
 
 .btn-block {
@@ -362,20 +363,20 @@ button {
    ============================================ */
 .error-msg,
 .success-msg {
-  padding: 12px 16px;
+  padding: 11px 14.5px;
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
-  margin-bottom: 16px;
+  margin-bottom: 14.5px;
   border: 1px solid;
   animation: msgIn 0.15s ease;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 @keyframes msgIn {
-  from { opacity: 0; transform: translateY(-4px); }
+  from { opacity: 0; transform: translateY(-3.5px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -393,10 +394,10 @@ button {
 
 .auth-link {
   text-align: center;
-  margin-top: 24px;
-  font-size: 13px;
+  margin-top: 21.5px;
+  font-size: 11px;
   color: var(--text-muted);
-  padding-top: 20px;
+  padding-top: 18px;
   border-top: 1px solid var(--border);
 }
 
@@ -414,8 +415,8 @@ button {
    Navbar
    ============================================ */
 .navbar {
-  height: 56px;
-  padding: 0 24px;
+  height: 50.5px;
+  padding: 0 21.5px;
   background: var(--surface);
   color: var(--text);
   border-bottom: 1px solid var(--border);
@@ -431,8 +432,8 @@ button {
 .navbar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 15px;
+  gap: 9px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
   text-decoration: none;
@@ -451,7 +452,7 @@ button {
 .navbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .navbar-right .btn-secondary {
@@ -468,8 +469,8 @@ button {
 .navbar-user {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 7px;
+  font-size: 11px;
   color: var(--text-secondary);
 }
 
@@ -483,13 +484,13 @@ button {
 .account-menu-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
+  gap: 7px;
+  padding: 6.5px 11px;
   background: transparent;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
   transition: border-color var(--transition-fast), background var(--transition-fast);
@@ -503,29 +504,29 @@ button {
 .account-menu-dropdown {
   position: absolute;
   right: 0;
-  top: calc(100% + 6px);
-  width: 260px;
+  top: calc(100% + 5.5px);
+  width: 234px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
-  padding: 6px;
+  padding: 5.5px;
   z-index: 300;
   transform-origin: top right;
   animation: menuIn 150ms var(--ease-pop);
 }
 
 @keyframes menuIn {
-  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  from { opacity: 0; transform: translateY(-3.5px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .account-menu-header {
-  font-size: 12px;
+  font-size: 10px;
   color: var(--text-muted);
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 4px;
+  margin-bottom: 3.5px;
 }
 
 .account-menu-header strong {
@@ -534,23 +535,23 @@ button {
 }
 
 .account-menu-label {
-  font-size: 11px;
+  font-size: 9px;
   font-weight: 600;
   color: var(--text-muted);
-  padding: 6px 10px 2px;
+  padding: 5.5px 9px 2px;
 }
 
 .account-menu-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 9px;
   background: none;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 11px;
   text-align: left;
   color: var(--text-secondary);
   transition: background var(--transition-fast), color var(--transition-fast);
@@ -572,13 +573,13 @@ button {
 }
 
 .account-menu-avatar {
-  width: 30px;
-  height: 30px;
+  width: 27px;
+  height: 27px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--accent);
   color: #fff;
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -588,7 +589,7 @@ button {
 .account-menu-add {
   background: var(--surface-soft);
   color: var(--text-secondary);
-  font-size: 16px;
+  font-size: 13px;
 }
 
 .account-menu-name {
@@ -599,12 +600,12 @@ button {
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .account-menu-spinner {
-  width: 14px;
-  height: 14px;
+  width: 12.5px;
+  height: 12.5px;
   flex-shrink: 0;
   border: 2px solid var(--border);
   border-top-color: var(--accent);
@@ -613,15 +614,15 @@ button {
 }
 
 .account-menu-error {
-  font-size: 12px;
+  font-size: 10px;
   color: var(--danger);
-  padding: 6px 10px 2px;
+  padding: 5.5px 9px 2px;
 }
 
 .account-menu-sep {
   height: 1px;
   background: var(--border);
-  margin: 4px 8px;
+  margin: 3.5px 7px;
 }
 
 .account-menu-logout {
@@ -638,9 +639,9 @@ button {
 .role-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
-  border-radius: 20px;
-  font-size: 11px;
+  padding: 2.5px 9px;
+  border-radius: 18px;
+  font-size: 9px;
   font-weight: 600;
   border: 1px solid;
 }
@@ -649,6 +650,12 @@ button {
   background: var(--danger-soft);
   color: var(--danger);
   border-color: var(--danger-border);
+}
+
+.role-sysadmin {
+  background: #f3e8ff;
+  color: #6b21a8;
+  border-color: #d8b4fe;
 }
 
 .role-agent {
@@ -671,15 +678,15 @@ button {
    ============================================ */
 .bg-tasks {
   position: fixed;
-  bottom: 48px;
-  left: 16px;
+  bottom: 43px;
+  left: 14.5px;
   z-index: 300;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  width: 320px;
-  max-width: calc(100vw - 32px);
+  gap: 7px;
+  width: 288px;
+  max-width: calc(100vw - 29px);
   pointer-events: none; /* only the cards themselves catch clicks */
 }
 .bg-tasks > * { pointer-events: auto; }
@@ -689,14 +696,14 @@ button {
 .bg-tasks-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 12px;
+  gap: 5.5px;
+  padding: 3.5px 9px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 99px;
+  border-radius: 89px;
   box-shadow: var(--shadow-lg);
   cursor: pointer;
 }
@@ -707,16 +714,19 @@ button {
 .bg-task {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 9px;
+  padding: 9px 11px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: 10px;
+  border-left: 2.5px solid var(--accent);
+  border-radius: 9px;
   box-shadow: var(--shadow-lg);
-  font-size: 13px;
+  font-size: 11px;
   animation: bgTaskIn 160ms ease-out;
+  transition: opacity 400ms ease, transform 400ms ease;
 }
+.bg-task.leaving { opacity: 0; transform: translateY(5.5px); }
+@media (prefers-reduced-motion: reduce) { .bg-task { transition: none; } }
 
 .bg-task.done { border-left-color: var(--success); }
 .bg-task.failed { border-left-color: var(--danger); }
@@ -730,14 +740,14 @@ button {
 .bg-task-message { margin-top: 2px; color: var(--text-muted); line-height: 1.4; }
 
 .bg-task-open {
-  margin-top: 6px;
-  padding: 4px 12px;
-  font-size: 12px;
+  margin-top: 5.5px;
+  padding: 3.5px 11px;
+  font-size: 10px;
   font-weight: 600;
   color: #fff;
   background: var(--accent);
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   cursor: pointer;
 }
 
@@ -747,7 +757,7 @@ button {
   color: var(--text-muted);
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: 5.5px;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -755,10 +765,10 @@ button {
 .bg-task-close:hover { color: var(--text); background: var(--surface-soft, #f1f5f9); }
 
 @keyframes bgTaskIn {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(5.5px); }
   to { opacity: 1; transform: none; }
 }
 
 @media (max-width: 600px) {
-  .bg-tasks { top: auto; bottom: 12px; left: 8px; right: 8px; width: auto; max-width: none; }
+  .bg-tasks { top: auto; bottom: 11px; left: 7px; right: 7px; width: auto; max-width: none; }
 }

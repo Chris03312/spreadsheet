@@ -4,6 +4,7 @@
 const { Server } = require('socket.io');
 const pool = require('./db/pool');
 const { userFromToken } = require('./middleware/auth');
+const { can } = require('./lib/privileges');
 const { getAccess } = require('./lib/access');
 const { registerCallSocketHandlers, attachSocketServer } = require('./softphone');
 
@@ -56,7 +57,7 @@ function createSocketServer(server, allowedOrigins) {
 
   io.on('connection', (socket) => {
     // Admins get live edit notifications from every spreadsheet.
-    if (socket.user.role === 'admin') socket.join('admins');
+    if (socket.user.role === 'admin' && can(socket.user, 'view_reports')) socket.join('admins');
 
     registerCallSocketHandlers(socket);
 

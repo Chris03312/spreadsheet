@@ -5,6 +5,9 @@
 // Who sees what (see lib/access.js):
 //   admins – everything, including every agent's own files
 //   agents – their own files (private) + admin spreadsheets in campaigns they're assigned to
+const { can, DENIED, requirePrivilege } = require('../lib/privileges');
+// Admins without Manage sheets can't upload, delete, restore or move files (owners keep their own).
+const sheetsPriv = (req, res, next) => (req.user.role !== 'admin' || can(req.user, 'manage_sheets') ? next() : res.status(403).json({ error: DENIED.manage_sheets }));
 const express = require('express');
 const pool = require('../db/pool');
 const { requireSpreadsheetAccess, requireRole } = require('../middleware/auth');
@@ -125,7 +128,7 @@ router.post('/', async (req, res) => {
 // A 100k-row sheet is ~40 MB of JSON per 20 columns, so allow plenty of room
 // for the larger row cap the client now allows (500k rows).
 const UPLOAD_BODY_LIMIT = process.env.UPLOAD_BODY_LIMIT || '600mb';
-router.post('/upload', requireRole('admin'), express.raw({ type: () => true, limit: UPLOAD_BODY_LIMIT }), async (req, res) => {
+router.post('/upload', requireRole('admin'), sheetsPriv, express.raw({ type: () => true, limit: UPLOAD_BODY_LIMIT }), async (req, res) => {
   try {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       return res.status(400).json({ error: 'The file must contain at least one worksheet.' });
@@ -139,8 +142,8 @@ router.post('/upload', requireRole('admin'), express.raw({ type: () => true, lim
       : ['phone', 'mobile', 'cell', 'number'];
     const upload = req.body;
     const fileName = String(req.query.file || 'spreadsheet').slice(0, 120);
-    const job = startJob(req.user.id, 'import', `Import "${fileName}"`, async () => {
-      const result = await runImport(upload, { userId: req.user.id, campaignId: campaign.id, phoneFragments });
+    const job = startJob(req.user.id, 'import', `Import "${fileName}"`, async (self) => {
+      const result = await runImport(upload, { userId: req.user.id, campaignId: campaign.id, phoneFragments }, self);
       return { spreadsheet: await byId(result.id), report: result.report, sheetCount: result.sheetCount };
     });
     res.status(202).json({ job: publicJob(job) });
@@ -210,6 +213,9 @@ router.put('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
     // Owners (agents' own files) and admins may rename; a blank name is refused.
     const name = req.body.name === undefined ? null : String(req.body.name).trim().slice(0, 255);
     if (name === '') return res.status(400).json({ error: 'The name cannot be empty.' });
+    if (campaign_id !== undefined && isAdmin(req.user) && !can(req.user, 'manage_sheets')) {
+      return res.status(403).json({ error: DENIED.manage_sheets });
+    }
     if (campaign_id !== undefined && !isAdmin(req.user)) {
       return res.status(403).json({ error: 'Only an admin can change a spreadsheet\'s campaign.' });
     }
@@ -230,7 +236,7 @@ router.put('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
 
 // Move to Trash (agents: only their own files; admins: any). Restore from
 // /trash instead of deleting data permanently.
-router.delete('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
+router.delete('/:id', requireSpreadsheetAccess('manage'), sheetsPriv, async (req, res) => {
   try {
     if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
       return res.status(403).json({ error: 'You can only move your own spreadsheets to Trash.' });
@@ -243,7 +249,7 @@ router.delete('/:id', requireSpreadsheetAccess('manage'), async (req, res) => {
 });
 
 // Restore a spreadsheet from the Trash.
-router.post('/:id/restore', requireSpreadsheetAccess('manage'), async (req, res) => {
+router.post('/:id/restore', requireSpreadsheetAccess('manage'), sheetsPriv, async (req, res) => {
   try {
     if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
       return res.status(403).json({ error: 'You can only restore your own spreadsheets.' });
@@ -260,7 +266,7 @@ router.post('/:id/restore', requireSpreadsheetAccess('manage'), async (req, res)
 });
 
 // Delete a trashed spreadsheet permanently (agents: only their own).
-router.delete('/:id/permanent', requireSpreadsheetAccess('manage'), async (req, res) => {
+router.delete('/:id/permanent', requireSpreadsheetAccess('manage'), sheetsPriv, async (req, res) => {
   try {
     if (!isAdmin(req.user) && req.spreadsheetAccess !== 'owner') {
       return res.status(403).json({ error: 'You can only delete your own spreadsheets permanently.' });
@@ -355,7 +361,7 @@ router.post('/:id/duplicate', requireSpreadsheetAccess('view'), async (req, res)
   res.status(202).json({ job: publicJob(job) });
 });
 
-router.get('/:id/activity', requireRole('admin'), requireSpreadsheetAccess('view'), async (req, res) => {
+router.get('/:id/activity', requireRole('admin'), requirePrivilege('view_reports'), requireSpreadsheetAccess('view'), async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT a.*, u.username

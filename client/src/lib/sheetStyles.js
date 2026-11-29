@@ -9,7 +9,7 @@ import { SSF } from 'xlsx';
 //          tb 0 clip / 1 overflow / 2 wrap, ct { fa: number format, t }.
 
 export const HIGHLIGHT_FALLBACK = '#d1fae5';
-export const BASE_FONT_PX = 13;
+export const BASE_FONT_PX = 12;
 const PLAIN_NUMBER = /^-?(?:0|[1-9][0-9]{0,14})(?:[.][0-9]+)?$/;
 const ALIGN = { 0: 'center', 1: 'left', 2: 'right' };
 

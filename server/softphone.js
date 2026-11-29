@@ -264,7 +264,10 @@ function registerCallSocketHandlers(socket) {
   // Save call log + notes to database
   socket.on('call:save-log', async (data) => {
     try {
-      const access = await getAccess(socket.user, data.spreadsheetId);
+      // A call dialed outside any spreadsheet (dashboard, admin panel) is logged without one.
+      const sheetless = data.spreadsheetId === undefined || data.spreadsheetId === null || data.spreadsheetId === '';
+      if (sheetless) { data.spreadsheetId = null; data.sheetId = null; data.rowIndex = -1; }
+      const access = sheetless || await getAccess(socket.user, data.spreadsheetId);
       if (!access) {
         socket.emit('call:error', { message: 'You have no access to this spreadsheet.' });
         return;

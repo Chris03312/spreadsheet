@@ -5,8 +5,8 @@ import '@glideapps/glide-data-grid/dist/index.css';
 import { ArrowLeft, CalendarClock, Search, Download, MessageSquare, Clock, History } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { connectSocket } from '../lib/socket';
-import { colLabel, cellRef, clockTime, shortDate } from '../lib/format';
-import Softphone from '../components/Softphone';
+import { colLabel, cellRef, clockTime, shortDate, phoneKey } from '../lib/format';
+import { useSheetSoftphone } from '../components/SoftphoneHost';
 import LeadQueue from '../components/sheet/LeadQueue';
 import CallbacksPanel from '../components/sheet/CallbacksPanel';
 import ServerFindBar from '../components/sheet/ServerFindBar';
@@ -20,6 +20,7 @@ import VersionHistoryModal from '../components/sheet/VersionHistoryModal';
 import ActivityModal from '../components/sheet/ActivityModal';
 import { useConfirm } from '../components/ConfirmDialog';
 import { cellLook, displayValue, applyPatch, applyRemote, HIGHLIGHT_FALLBACK } from '../lib/sheetStyles';
+import { jumpEdge } from '../lib/gridJump';
 
 // Google-Sheets-style grid for very big tabs (docs/REFACTOR-BIG-SHEETS.md).
 // Only the rows near the scroll position are in the browser: rows are fetched
@@ -36,7 +37,7 @@ const MIN_ROWS = 1000;
 const MIN_COLS = 26;
 const ROW_BUFFER = 10; // a few empty rows below the data to type into (100 made the bottom look empty)
 const ADD_ROWS = 1000; // the "Add 1,000 more rows" button at the bottom
-const ROW_HEIGHT = 21;
+const ROW_HEIGHT = 19; // the app's 90% scale (was 21)
 const PLAIN_NUMBER = /^-?(?:0|[1-9][0-9]{0,14})(?:[.][0-9]+)?$/;
 // Column names are compared without regard to capitals or spacing.
 const DEFAULT_OUTCOMES = ['Completed', 'Callback', 'No Answer', 'Busy', 'Wrong Number', 'Refused'];
@@ -45,6 +46,7 @@ const EMPTY_SELECTION = { columns: CompactSelection.empty(), rows: CompactSelect
 const CALLED_ROW_THEME = { bgCell: '#e6f4ea' }; // phone cells of rows with call history
 const MAX_FORMAT_CELLS = 20000; // one formatting change at most (a whole column of a big tab is more)
 const MAX_PASTE_CELLS = 20000; // one paste at most (one save request)
+const MAX_EDIT_CELLS = 100000; // one Delete at most (one save request, one undo step)
 const UNDO_LIMIT = 50; // your own last edits, this tab only
 
 const theme = {
@@ -58,7 +60,7 @@ const theme = {
   textHeader: '#444746',
   textHeaderSelected: '#0b57d0',
   fontFamily: 'Arial, Roboto, sans-serif',
-  baseFontStyle: '13px',
+  baseFontStyle: '12px',
   headerFontStyle: '12px',
   cellHorizontalPadding: 6,
 };
@@ -109,6 +111,9 @@ export default function SheetView() {
   const pagesRef = useRef(new Map());
   // pageIndex -> Map('row:col' -> style), loaded and dropped with its page.
   const stylesRef = useRef(new Map());
+  const colStylesRef = useRef(new Map()); // col -> whole-column format (rows below the header)
+  // Merged cells from an Excel import: 'row:col' -> { r, c, rs, cs } for every cell they cover.
+  const [merges, setMerges] = useState(() => new Map());
   const layoutRef = useRef({ colWidths: {}, rowHeights: {} });
   const saveWidthsTimer = useRef(null);
   const undoRef = useRef([]); // [{ cells: [{ row, col, before, after }] }]
@@ -126,6 +131,10 @@ export default function SheetView() {
 
   const canEdit = !!access; // the server enforces who may edit what (agents: not row 1)
   const canManage = access === 'admin' || access === 'owner';
+  // Agents' privileges (set by the System Administrator); the server checks them too.
+  const agentCan = (key) => access !== 'agent' || (user.can || {})[key] !== false;
+  const canType = canEdit && agentCan('edit_cells'); // off: only the softphone fills the row
+  const canRows = canManage || (access === 'agent' && (user.can || {}).insert_delete_rows === true);
   const isAdmin = access === 'admin';
   const base = sheetId ? `/api/spreadsheets/${spreadsheetId}/sheets/${sheetId}` : null;
   const flash = useCallback((msg) => setStatus(msg), []);
@@ -162,10 +171,28 @@ export default function SheetView() {
     return line ? line[col] ?? '' : '';
   }, []);
 
+  // A cell's own format over its column's format (header row: own only).
+  // shortcut: an unset value (false / empty) falls back to the column's, so one
+  // cell can't be un-bolded inside a bold column; store "off" values if needed.
   const styleAt = useCallback((col, row) => {
     const styles = stylesRef.current.get(Math.floor(row / PAGE));
-    return styles ? styles.get(`${row}:${col}`) || null : null;
+    const own = styles ? styles.get(`${row}:${col}`) || null : null;
+    const column = row > 0 ? colStylesRef.current.get(col) : null;
+    if (!column) return own;
+    if (!own) return column;
+    return {
+      ...own,
+      bold: own.bold || !!column.bold,
+      italic: own.italic || !!column.italic,
+      color: own.color || column.color || null,
+      background: own.background || column.background || null,
+      extra: column.extra || own.extra ? { ...(column.extra || {}), ...(own.extra || {}) } : null,
+    };
   }, []);
+  const ownStyleAt = (col, row) => {
+    const styles = stylesRef.current.get(Math.floor(row / PAGE));
+    return styles ? styles.get(`${row}:${col}`) || null : null;
+  };
 
   const setLocalStyle = (row, col, style) => {
     const styles = stylesRef.current.get(Math.floor(row / PAGE));
@@ -194,6 +221,37 @@ export default function SheetView() {
     for (let r = from; r < to; r += 1) for (let c = v.x; c < v.x + v.width; c += 1) cells.push({ cell: [c, r] });
     if (cells.length && gridRef.current) gridRef.current.updateCells(cells);
   }, []);
+
+  const redrawLoaded = useCallback(() => {
+    pagesRef.current.forEach((_, p) => redrawPage(p));
+    setPagesVersion((v) => v + 1); // toolbar buttons reflect it
+  }, [redrawPage]);
+
+  const loadColumnStyles = useCallback((sheetBase) => {
+    fetch(`${sheetBase}/column-styles`, { headers }).then((r) => (r.ok ? r.json() : null)).then((list) => {
+      if (!Array.isArray(list) || sheetBase !== baseRef.current) return;
+      colStylesRef.current = new Map(list.map((r) => [r.col_index, r.style]));
+      redrawLoaded();
+    }).catch(() => {});
+  }, [headers, redrawLoaded]);
+
+  // Whole columns formatted (patch) or cleared: the column format and the loaded
+  // cells there that have their own format, header row kept (as the server does).
+  const applyColumnChange = useCallback((cols, patch) => {
+    cols.forEach((col) => {
+      if (patch) colStylesRef.current.set(col, applyPatch(colStylesRef.current.get(col), patch));
+      else colStylesRef.current.delete(col);
+    });
+    stylesRef.current.forEach((m) => {
+      [...m.keys()].forEach((k) => {
+        const [row, col] = k.split(':').map(Number);
+        if (row === 0 || !cols.includes(col)) return;
+        if (patch) m.set(k, applyPatch(m.get(k), patch));
+        else m.delete(k);
+      });
+    });
+    redrawLoaded();
+  }, [redrawLoaded]);
 
   // force: fetch again and swap in when it arrives; the old rows stay shown until then.
   const loadPage = useCallback(async (page, sheetBase, force = false) => {
@@ -367,6 +425,17 @@ export default function SheetView() {
       layoutRef.current = { colWidths: d.colWidths || {}, rowHeights: d.rowHeights || {} };
       setWidths(d.colWidths || {});
     }).catch(() => {});
+    colStylesRef.current = new Map();
+    loadColumnStyles(base);
+    setMerges(new Map());
+    fetch(`${base}/config`, { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (!d || baseRef.current !== base || !Array.isArray(d.merges)) return;
+      const map = new Map();
+      d.merges.forEach((m) => {
+        for (let r = m.r; r < m.r + m.rs; r += 1) for (let c = m.c; c < m.c + m.cs; c += 1) map.set(`${r}:${c}`, m);
+      });
+      setMerges(map);
+    }).catch(() => {});
     setSize(null);
     setLeads([]);
     setGridSelection(EMPTY_SELECTION);
@@ -380,7 +449,7 @@ export default function SheetView() {
     loadCallbacks();
     const timer = setInterval(loadCallbacks, 60000);
     return () => clearInterval(timer);
-  }, [base, headers, spreadsheetId, sheetId, loadPage, loadLeads, loadCallLogRows, loadCallbacks]);
+  }, [base, headers, spreadsheetId, sheetId, loadPage, loadLeads, loadCallLogRows, loadCallbacks, loadColumnStyles]);
 
   // A call just ended: refresh the call-history markers.
   useEffect(() => { if (lastCallEnded) loadCallLogRows(); }, [lastCallEnded, loadCallLogRows]);
@@ -390,7 +459,7 @@ export default function SheetView() {
   // The handlers read the latest callbacks through a ref, so switching tabs
   // never reconnects (a reconnect mid-call would drop the softphone's events).
   const live = useRef({});
-  live.current = { redrawPage, patchLeads, loadPage, loadLeads, styleAt, sheetId, formatShortcut: () => {}, undo: () => {}, refreshShown: () => {} };
+  live.current = { redrawPage, patchLeads, loadPage, loadLeads, styleAt, sheetId, applyColumnChange, formatShortcut: () => {}, undo: () => {}, refreshShown: () => {} };
   useEffect(() => {
     const s = connectSocket(token);
     setSocket(s);
@@ -415,6 +484,7 @@ export default function SheetView() {
       });
       if (cells.length && gridRef.current) gridRef.current.updateCells(cells);
     });
+    s.on('column-styles-changed', (data) => live.current.applyColumnChange((data.cols || []).map(Number), data.clear ? null : data.patch));
     // Rows/columns inserted or deleted elsewhere: every row number may have moved.
     s.on('sheet-reload', () => { if (baseRef.current) live.current.refreshShown(); });
     return () => s.disconnect();
@@ -468,10 +538,23 @@ export default function SheetView() {
     }
   }, [headers, valueAt, patchLeads, flash]);
 
-  const onCellEdited = useCallback(([col, row], newValue) => {
-    if (newValue.kind !== GridCellKind.Text) return;
-    writeCells([{ row, col, value: newValue.data }]);
-  }, [writeCells]);
+  // Every grid edit (typing one cell, or Delete on a range / whole columns)
+  // arrives as one list: saved in one request and undone with one Ctrl+Z.
+  const onCellsEdited = useCallback((items) => {
+    if (!canType) return true;
+    const cells = items
+      .filter((i) => i.value.kind === GridCellKind.Text)
+      .map((i) => ({ row: i.location[1], col: i.location[0], value: i.value.data }))
+      // Agents can't change the header row; skip it so the rest still saves.
+      .filter((c) => !(access === 'agent' && c.row === 0))
+      .filter((c) => (valueAt(c.col, c.row) ?? '') !== c.value); // already empty: nothing to save
+    if (cells.length > MAX_EDIT_CELLS) {
+      flash(`Delete at most ${MAX_EDIT_CELLS.toLocaleString()} cells at once.`);
+      return true;
+    }
+    if (cells.length) writeCells(cells);
+    return true; // saved here; the grid shouldn't also send them one by one
+  }, [access, canType, valueAt, writeCells, flash]);
 
   // Softphone writes dialing/talk/end times and the outcome into the row.
   const onSaveTimeToCell = useCallback((row, col, value) => {
@@ -488,6 +571,12 @@ export default function SheetView() {
   // time columns chosen under Admin → Call Settings (same rules as before).
   const onKeyDown = useCallback((e) => {
     const k = String(e.key).toLowerCase();
+    const arrow = { arrowdown: [0, 1], arrowup: [0, -1], arrowright: [1, 0], arrowleft: [-1, 0] }[k];
+    if ((e.ctrlKey || e.metaKey) && arrow) {
+      e.cancel();
+      live.current.jump(arrow, e.shiftKey);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) {
       e.cancel();
       live.current.undo(k === 'y' || e.shiftKey);
@@ -505,7 +594,7 @@ export default function SheetView() {
     const row = e.location[1];
     e.cancel();
     if (col < 0) return;
-    if (!canEdit || row < 1) return;
+    if (!canType || row < 1) return;
     if (!e.shiftKey) { writeCells([{ row, col, value: shortDate() }]); return; }
     const header = headerByColRef.current[col] || '';
     if (!((callColumns || {}).timeShortcut || []).some((f) => header.includes(f))) {
@@ -513,7 +602,7 @@ export default function SheetView() {
       return;
     }
     writeCells([{ row, col, value: clockTime() }]);
-  }, [canEdit, callColumns, writeCells, flash]);
+  }, [canType, callColumns, writeCells, flash]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -556,6 +645,16 @@ export default function SheetView() {
   };
   const outcomeForRow = useCallback((row) => (leadByRow.get(row) || {}).outcome || '', [leadByRow]);
 
+  // The row a dialed number belongs to: the picked row if it holds that number,
+  // else the first row that does, else none (the call isn't written into the sheet).
+  const resolveRow = (number, pickedRow) => {
+    const key = phoneKey(number);
+    if (!key) return null;
+    if (pickedRow !== null && pickedRow !== undefined && phoneKey(phoneForRow(pickedRow)) === key) return pickedRow;
+    const lead = leads.find((l) => phoneKey(l.phone) === key);
+    return lead ? lead.row : null;
+  };
+
   const selectLead = useCallback((row, phone) => {
     goToRow(row);
     if (phone) setPendingDial({ number: phone, at: Date.now() });
@@ -594,7 +693,8 @@ export default function SheetView() {
   // ---- Formatting (applies to the selected range) ----
 
   // The selected cells that are loaded (formatting needs each cell's current style).
-  // Whole rows (row numbers clicked), whole columns (letters clicked) or a range.
+  // Whole rows (row numbers clicked), whole columns (letters clicked) or ranges
+  // (Ctrl+click adds more ranges, like Google Sheets).
   const selectedCells = () => {
     const cols = size ? size.cols : MIN_COLS;
     const rowsTotal = size ? size.rows : MIN_ROWS;
@@ -607,9 +707,23 @@ export default function SheetView() {
       rows = Array.from({ length: rowsTotal }, (_, r) => r);
       colList = gridSelection.columns.toArray();
     } else if (gridSelection.current) {
-      const { x, y, width, height } = gridSelection.current.range;
-      rows = Array.from({ length: height }, (_, i) => y + i);
-      colList = Array.from({ length: width }, (_, i) => x + i);
+      const ranges = [gridSelection.current.range, ...(gridSelection.current.rangeStack || [])];
+      if (ranges.reduce((n, r) => n + r.width * r.height, 0) > MAX_FORMAT_CELLS) {
+        flash(`Select at most ${MAX_FORMAT_CELLS.toLocaleString()} cells to format at once.`);
+        return [];
+      }
+      const seen = new Set();
+      const out = [];
+      ranges.forEach(({ x, y, width, height }) => {
+        for (let row = y; row < y + height; row += 1) {
+          if (!pagesRef.current.has(Math.floor(row / PAGE))) continue;
+          for (let col = x; col < x + width; col += 1) {
+            const key = `${row}:${col}`;
+            if (!seen.has(key)) { seen.add(key); out.push({ row, col }); }
+          }
+        }
+      });
+      return out;
     } else {
       return [];
     }
@@ -650,7 +764,35 @@ export default function SheetView() {
     }
   };
 
+  // Whole columns selected (letters clicked): one request, any number of rows.
+  const saveColumnFormat = async (patch) => {
+    if (!canEdit) return;
+    const cols = gridSelection.columns.toArray();
+    const beforeCols = new Map(colStylesRef.current);
+    const beforeCells = [];
+    stylesRef.current.forEach((m) => m.forEach((st, k) => { if (cols.includes(Number(k.split(':')[1]))) beforeCells.push([m, k, st]); }));
+    applyColumnChange(cols, patch);
+    try {
+      const sock = socketRef.current;
+      const res = await fetch(`${baseRef.current}/column-styles`, {
+        method: patch ? 'PUT' : 'DELETE',
+        headers: sock && sock.id ? { ...headers, 'X-Socket-Id': sock.id } : headers,
+        body: JSON.stringify({ cols, patch: patch || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Formatting not saved.');
+      flash('Saved');
+    } catch (err) {
+      colStylesRef.current = beforeCols;
+      beforeCells.forEach(([m, k, st]) => m.set(k, st));
+      redrawLoaded();
+      flash(err.message || 'Formatting not saved.');
+    }
+  };
+  const columnsSelected = () => !!(gridSelection.columns && gridSelection.columns.length) && !(gridSelection.rows && gridSelection.rows.length);
+
   const formatSelection = (patch) => {
+    if (columnsSelected()) { saveColumnFormat(patch); return; }
     const cells = selectedCells();
     const next = cells.map((c) => applyPatch(styleAt(c.col, c.row), patch));
     saveFormat(cells, (prev, i) => ({ ...(prev || {}), ...next[i] }), {
@@ -658,6 +800,18 @@ export default function SheetView() {
       method: 'PUT',
       body: { styles: cells.map((c, i) => ({ row_index: c.row, col_index: c.col, ...next[i] })) },
     }, 'Formatting not saved.');
+  };
+
+  // Fill one whole row (the softphone: a complete PTP form turns it yellow).
+  const fillRow = (row, background) => {
+    if (!pagesRef.current.has(Math.floor(row / PAGE))) return;
+    const cells = Array.from({ length: size ? size.cols : MIN_COLS }, (_, col) => ({ row, col }));
+    const next = cells.map((c) => applyPatch(styleAt(c.col, c.row), { background }));
+    saveFormat(cells, (prev, i) => ({ ...(prev || {}), ...next[i] }), {
+      path: 'styles',
+      method: 'PUT',
+      body: { styles: cells.map((c, i) => ({ row_index: c.row, col_index: c.col, ...next[i] })) },
+    }, 'Row color not saved.');
   };
 
   const highlightSelection = (on) => {
@@ -670,7 +824,8 @@ export default function SheetView() {
   };
 
   const clearSelectionFormat = () => {
-    const cells = selectedCells().filter((c) => styleAt(c.col, c.row));
+    if (columnsSelected()) { saveColumnFormat(null); return; }
+    const cells = selectedCells().filter((c) => ownStyleAt(c.col, c.row));
     saveFormat(cells, () => null, {
       path: 'styles',
       method: 'DELETE',
@@ -710,7 +865,7 @@ export default function SheetView() {
 
   const openPicker = (col, row, bounds) => {
     const options = optionsFor(col, row);
-    if (!options || !canEdit || valueAt(col, row) === undefined) return false;
+    if (!options || !canType || valueAt(col, row) === undefined) return false;
     const b = bounds || (gridRef.current && gridRef.current.getBounds(col, row));
     if (!b) return false;
     setPicker({ col, row, options, x: b.x, y: b.y + b.height });
@@ -720,6 +875,38 @@ export default function SheetView() {
   // ---- Undo, paste, structure, comments ----
 
   // Ctrl+Z / Ctrl+Y: your own value edits in this tab (formatting has Clear formatting).
+  // Ctrl+Arrow: to the edge of the content, not the end of the sheet (Shift extends
+  // the selection). Rows still loading count as filled, so it never stops inside them.
+  live.current.jump = ([dc, dr], extend) => {
+    const sel = gridSelection.current;
+    if (!sel) return;
+    const [ac, ar] = sel.cell;
+    const { range } = sel;
+    // Shift: the moving end is the range's corner away from the anchor.
+    const fromC = extend ? (range.x === ac ? range.x + range.width - 1 : range.x) : ac;
+    const fromR = extend ? (range.y === ar ? range.y + range.height - 1 : range.y) : ar;
+    const filled = (c, r) => { const v = valueAt(c, r); return v === undefined || String(v) !== ''; };
+    let tc = fromC;
+    let tr = fromR;
+    if (dr) {
+      const lastRow = Math.max(fromR, (size ? size.dataRows : 1) - 1);
+      tr = jumpEdge((r) => filled(fromC, r), fromR, dr, lastRow);
+    } else {
+      const named = Object.entries(headerTextRef.current).filter(([, t]) => String(t).trim()).map(([c]) => Number(c));
+      tc = jumpEdge((c) => filled(c, fromR), fromC, dc, Math.max(fromC, ...named));
+    }
+    const next = extend
+      ? { cell: [ac, ar], range: { x: Math.min(ac, tc), y: Math.min(ar, tr), width: Math.abs(tc - ac) + 1, height: Math.abs(tr - ar) + 1 }, rangeStack: [] }
+      : { cell: [tc, tr], range: { x: tc, y: tr, width: 1, height: 1 }, rangeStack: [] };
+    // Scroll first, select once the grid caught up (see goToRow).
+    const v = visibleRef.current;
+    const scroller = gridBoxRef.current && gridBoxRef.current.querySelector('.dvn-scroller');
+    if (scroller && (tr < v.y + 1 || tr >= v.y + v.height - 1)) scroller.scrollTop = Math.max(0, tr * ROW_HEIGHT - scroller.clientHeight / 2);
+    if (gridRef.current && (tc < v.x || tc >= v.x + v.width - 1)) gridRef.current.scrollTo(tc, tr, 'horizontal');
+    if (tr > 0 && !extend) setSelectedRowForCall(tr);
+    requestAnimationFrame(() => requestAnimationFrame(() => setGridSelection({ ...EMPTY_SELECTION, current: next })));
+  };
+
   live.current.undo = (redo) => {
     const from = redo ? redoRef.current : undoRef.current;
     const step = from[from.length - 1];
@@ -735,7 +922,7 @@ export default function SheetView() {
 
   // Paste a block (from Excel or Google Sheets) starting at the selected cell, saved in one request.
   const onPaste = useCallback((target, values) => {
-    if (!canEdit) return false;
+    if (!canType) return false;
     const [col0, row0] = target;
     const cells = [];
     values.forEach((line, r) => line.forEach((v, c) => cells.push({ row: row0 + r, col: col0 + c, value: v })));
@@ -749,7 +936,7 @@ export default function SheetView() {
     }
     writeCells(cells);
     return false; // saved here, not by the grid
-  }, [canEdit, valueAt, writeCells, flash]);
+  }, [canType, valueAt, writeCells, flash]);
 
   // Rows/columns inserted or deleted: refetch the shown pages and swap them in
   // when they arrive (the old ones stay on screen meanwhile, so nothing blanks);
@@ -763,6 +950,7 @@ export default function SheetView() {
     });
     undoRef.current = [];
     redoRef.current = [];
+    loadColumnStyles(baseRef.current);
     loadPage(0, baseRef.current, true);
     for (let p = first; p <= last; p += 1) if (p !== 0) loadPage(p, baseRef.current, true);
     loadLeads();
@@ -917,14 +1105,14 @@ export default function SheetView() {
       items.push({ label: 'Comment', onClick: () => { setModalCell({ row, col }); setModal('comments'); }, disabled: !canEdit });
       if (isAdmin) items.push({ label: 'Edit history of this cell', onClick: () => { setModalCell({ row, col }); setModal('cellHistory'); } });
     }
-    if (canManage) {
+    if (canRows) {
       if (row !== null) {
         items.push('sep');
         items.push({ label: `Insert 1 row above`, onClick: () => changeStructure('row', row, 1) });
         items.push({ label: `Insert 1 row below`, onClick: () => changeStructure('row', row + 1, 1) });
         items.push({ label: `Delete row ${row + 1}`, onClick: () => changeStructure('row', row, -1), danger: true });
       }
-      if (col !== null) {
+      if (col !== null && canManage) {
         items.push('sep');
         items.push({ label: 'Insert 1 column left', onClick: () => changeStructure('col', col, 1) });
         items.push({ label: 'Insert 1 column right', onClick: () => changeStructure('col', col + 1, 1) });
@@ -936,21 +1124,36 @@ export default function SheetView() {
 
   // ---- Grid ----
 
+  // Column letters (A, B, C…) centred in their header, like Google Sheets. The grid
+  // has already painted the header background and set the font.
+  const drawColumnLetter = useCallback(({ ctx, theme, rect, column, isSelected }) => {
+    ctx.fillStyle = isSelected ? theme.textHeaderSelected : theme.textHeader;
+    ctx.textAlign = 'center';
+    ctx.fillText(column.title, rect.x + rect.width / 2, rect.y + rect.height / 2);
+    ctx.textAlign = 'left'; // the grid draws everything else left-aligned
+  }, []);
+
   const getCellContent = useCallback(([col, row]) => {
-    const value = valueAt(col, row);
+    // A merged range shows its top-left cell across its columns (Glide span). Glide
+    // can't span rows, so the rows below show empty in the range's colour.
+    const merge = merges.get(`${row}:${col}`);
+    const srcCol = merge ? merge.c : col;
+    const value = valueAt(srcCol, row);
     if (value === undefined) return { kind: GridCellKind.Loading, allowOverlay: false };
-    const style = styleAt(col, row);
-    const look = cellLook(style, PLAIN_NUMBER.test(value));
+    const style = merge ? styleAt(merge.c, merge.r) || styleAt(srcCol, row) : styleAt(col, row);
+    const shown = merge && row !== merge.r ? '' : value;
+    const look = cellLook(style, PLAIN_NUMBER.test(shown));
     const called = row > 0 && callLogRows.has(row) && (leadColumnsRef.current.phone || []).includes(col);
     if (called && !(look.themeOverride && look.themeOverride.bgCell)) look.themeOverride = { ...look.themeOverride, ...CALLED_ROW_THEME };
     return {
       kind: GridCellKind.Text,
-      data: value,
-      displayData: String(displayValue(value, style)),
-      allowOverlay: canEdit && !dropdownsRef.current(col, row),
+      data: shown,
+      displayData: String(displayValue(shown, style)),
+      allowOverlay: canType && !dropdownsRef.current(col, row) && (!merge || row === merge.r),
+      ...(merge && merge.cs > 1 ? { span: [merge.c, merge.c + merge.cs - 1] } : {}),
       ...look,
     };
-  }, [canEdit, valueAt, styleAt, callLogRows, dropdowns]); // dropdowns: list cells can't be typed into
+  }, [canType, valueAt, styleAt, callLogRows, dropdowns, merges]); // dropdowns: list cells can't be typed into
 
   // Underline / strikethrough: Glide text cells can't, so draw the line over the text.
   const drawCell = useCallback((args, drawContent) => {
@@ -980,7 +1183,38 @@ export default function SheetView() {
       ctx.fill();
       ctx.restore();
     }
-    const x = (styleAt(col, row) || {}).extra;
+    // Borders (from Excel). A merged range draws only its outer edges.
+    const bdOf = (c, r) => ((styleAt(c, r) || {}).extra || {}).bd || {};
+    const merge = merges.get(`${row}:${col}`);
+    const sides = merge
+      ? {
+        t: row === merge.r ? bdOf(merge.c, merge.r).t : null,
+        b: row === merge.r + merge.rs - 1 ? bdOf(merge.c, row).b : null,
+        l: bdOf(merge.c, row).l,
+        r: bdOf(merge.c + merge.cs - 1, row).r,
+      }
+      : bdOf(col, row);
+    if (sides.t || sides.r || sides.b || sides.l) {
+      ctx.save();
+      const edge = (s, x1, y1, x2, y2) => {
+        if (!s) return;
+        ctx.strokeStyle = s[1];
+        ctx.lineWidth = s[0];
+        ctx.setLineDash(s[2] ? [3, 2] : []);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      };
+      const { x: rx, y: ry, width: rw, height: rh } = rect;
+      const half = (s) => (s ? s[0] / 2 : 0);
+      edge(sides.t, rx, ry + half(sides.t), rx + rw, ry + half(sides.t));
+      edge(sides.b, rx, ry + rh - half(sides.b), rx + rw, ry + rh - half(sides.b));
+      edge(sides.l, rx + half(sides.l), ry, rx + half(sides.l), ry + rh);
+      edge(sides.r, rx + rw - half(sides.r), ry, rx + rw - half(sides.r), ry + rh);
+      ctx.restore();
+    }
+    const x = (styleAt(merge ? merge.c : col, merge ? merge.r : row) || {}).extra;
     if (!x || (!x.un && !x.cl) || cell.kind !== GridCellKind.Text || !cell.displayData) return;
     ctx.save();
     ctx.font = `${t.baseFontStyle} ${t.fontFamily}`;
@@ -998,7 +1232,7 @@ export default function SheetView() {
     if (x.cl) { ctx.moveTo(left, mid); ctx.lineTo(left + w, mid); }
     ctx.stroke();
     ctx.restore();
-  }, [styleAt]);
+  }, [styleAt, merges]);
 
   const columns = useMemo(() => Array.from({ length: size ? size.cols : MIN_COLS }, (_, c) => ({
     title: colLabel(c),
@@ -1007,7 +1241,10 @@ export default function SheetView() {
   })), [size, widths]);
 
   const selectedValue = valueAt(selected.col, selected.row);
-  const uncalledLeads = leads.filter((l) => !String(l.outcome || '').trim()).length;
+  // Agents' queue holds only their rows (their name in the Agent Name column); the sheet still shows every row.
+  const ownLeadsOnly = access === 'agent';
+  const queueLeads = useMemo(() => (ownLeadsOnly ? leads.filter((l) => l.mine) : leads), [ownLeadsOnly, leads]);
+  const uncalledLeads = queueLeads.filter((l) => !String(l.outcome || '').trim()).length;
   // Results for the softphone's result step: the admin's dropdown for the
   // outcome column (Admin -> Dropdowns), else a short default list.
   const outcomeOptions = useMemo(() => {
@@ -1016,6 +1253,53 @@ export default function SheetView() {
     return header ? dropdowns[header] : DEFAULT_OUTCOMES;
   }, [dropdowns, callColumns]);
   const dueCallbacks = callbacks.filter((c) => c.status === 'scheduled' && new Date(c.call_at).getTime() <= Date.now()).length;
+
+  // The app-wide softphone (components/SoftphoneHost.js) gets this sheet's rows and queue.
+  useSheetSoftphone({
+    spreadsheetId,
+    sheetId,
+    selectedRow: selectedRowForCall,
+    phoneNumber: phoneForRow(selectedRowForCall),
+    prefillNumber: pendingDial && pendingDial.number,
+    dialRequest,
+    dockEl: toolbarDockRef,
+    headerByColRef,
+    headerTextRef,
+    dropdowns,
+    callColumns,
+    onSaveTimeToCell,
+    onSaveCells,
+    onFillRow: fillRow,
+    resolveRow,
+    getCellValue: (row, col) => valueAt(col, row),
+    onCallEnded: (info) => setLastCallEnded({ ...info, at: Date.now() }),
+    getLead: (row) => leadByRow.get(row),
+    outcomeOptions,
+    queueCount: uncalledLeads,
+    onCallbacksChanged: loadCallbacks,
+    onPickCallback: ({ row, phone }) => { setCallbackSeed({ phone, row }); setCallbacksOpen(true); },
+    // One agent console: the calling queue lives under the dialer.
+    children: (
+      <LeadQueue
+        open
+        embedded
+        onClose={() => {}}
+        leads={queueLeads}
+        ownLeadsOnly={ownLeadsOnly}
+        selectedRow={selectedRowForCall}
+        onSelect={selectLead}
+        onDial={dialLead}
+        getOutcome={outcomeForRow}
+        lastCallEnded={lastCallEnded}
+        onToast={flash}
+        callbacks={callbacks}
+        onScheduleCallback={(lead) => {
+          setCallbackSeed({ phone: lead ? lead.phone : phoneForRow(selectedRowForCall), row: lead ? lead.row : selectedRowForCall });
+          setCallbacksOpen(true);
+        }}
+      />
+    ),
+  });
 
   return (
     <div className="proto-sheet">
@@ -1048,7 +1332,7 @@ export default function SheetView() {
           <button className={`btn btn-sm ${findOpen ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setFindOpen((v) => !v)} title="Find in the whole sheet (Ctrl+F)" aria-label="Find">
             <Search size={14} /> <span className="btn-label">Find</span>
           </button>
-          {access !== 'agent' && ( // agents can't download campaign files (the server refuses too)
+          {(access !== 'agent' || (user.can || {}).export === true) && ( // agents: only with the Export privilege (the server checks too)
             <button className="btn btn-sm btn-secondary" onClick={download} disabled={!base} title="Download this tab as Excel (.xlsx), built on the server" aria-label="Download">
               <Download size={14} /> <span className="btn-label">Download</span>
             </button>
@@ -1094,48 +1378,6 @@ export default function SheetView() {
         <span className="proto-value">{selectedValue === undefined ? '' : selectedValue}</span>
       </div>
 
-      <Softphone
-        socket={socket}
-        spreadsheetId={spreadsheetId}
-        sheetId={sheetId}
-        selectedRow={selectedRowForCall}
-        phoneNumber={phoneForRow(selectedRowForCall)}
-        prefillNumber={pendingDial && pendingDial.number}
-        dialRequest={dialRequest}
-        dockEl={toolbarDockRef}
-        headerByColRef={headerByColRef}
-        headerTextRef={headerTextRef}
-        dropdowns={dropdowns}
-        callColumns={callColumns}
-        onSaveTimeToCell={onSaveTimeToCell}
-        onSaveCells={onSaveCells}
-        onCallEnded={(info) => setLastCallEnded({ ...info, at: Date.now() })}
-        getLead={(row) => leadByRow.get(row)}
-        outcomeOptions={outcomeOptions}
-        queueCount={uncalledLeads}
-        onCallbacksChanged={loadCallbacks}
-        onPickCallback={({ row, phone }) => { setCallbackSeed({ phone, row }); setCallbacksOpen(true); }}
-        token={token}
-      >
-        {/* One agent console: the calling queue lives under the dialer. */}
-        <LeadQueue
-          open
-          embedded
-          onClose={() => {}}
-          leads={leads}
-          selectedRow={selectedRowForCall}
-          onSelect={selectLead}
-          onDial={dialLead}
-          getOutcome={outcomeForRow}
-          lastCallEnded={lastCallEnded}
-          onToast={flash}
-          callbacks={callbacks}
-          onScheduleCallback={(lead) => {
-            setCallbackSeed({ phone: lead ? lead.phone : phoneForRow(selectedRowForCall), row: lead ? lead.row : selectedRowForCall });
-            setCallbacksOpen(true);
-          }}
-        />
-      </Softphone>
 
       {findOpen && base && (
         <ServerFindBar
@@ -1229,7 +1471,8 @@ export default function SheetView() {
           columns={columns}
           rows={size ? size.rows : MIN_ROWS}
           getCellContent={getCellContent}
-          onCellEdited={onCellEdited}
+          drawHeader={drawColumnLetter}
+          onCellsEdited={onCellsEdited}
           onVisibleRegionChanged={onVisibleRegionChanged}
           gridSelection={gridSelection}
           onGridSelectionChange={onGridSelectionChange}
@@ -1242,11 +1485,12 @@ export default function SheetView() {
           onCellContextMenu={([col, row], e) => openMenu(row, col < 0 ? null : col, e)} // col -1: the row number
           onHeaderContextMenu={(col, e) => openMenu(null, col, e)}
           rowMarkers="clickable-number"
+          rangeSelect="multi-rect"
           trailingRowOptions={{ hint: `Add ${ADD_ROWS.toLocaleString()} more rows`, sticky: true, tint: true }}
           onRowAppended={canEdit ? () => { setSize((sz) => (sz ? { ...sz, rows: sz.rows + ADD_ROWS } : sz)); } : undefined}
           getCellsForSelection
           rowHeight={ROW_HEIGHT}
-          headerHeight={24}
+          headerHeight={22}
           width="100%"
           height="100%"
         />
