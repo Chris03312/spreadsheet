@@ -103,6 +103,8 @@ const schema = `
   UPDATE users SET is_system_admin = true
    WHERE id = (SELECT id FROM users WHERE role = 'admin' ORDER BY created_at, id LIMIT 1)
      AND NOT EXISTS (SELECT 1 FROM users WHERE is_system_admin);
+  -- The System Administrator never has to change the password at sign-in.
+  UPDATE users SET must_change_password = false WHERE is_system_admin AND must_change_password;
 
   -- Agent-centric access: two roles (admin, agent). Old editor/commenter/viewer
   -- accounts become agents; per-spreadsheet sharing is gone.
@@ -140,6 +142,8 @@ const schema = `
     name VARCHAR(100) UNIQUE NOT NULL,
     created_at TIMESTAMP DEFAULT NOW()
   );
+  -- Nightly cleanup (server/retention.js) skips the spreadsheets and recordings of campaigns with this off.
+  ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS auto_cleanup BOOLEAN NOT NULL DEFAULT true;
   -- RESTRICT: a campaign that spreadsheets still use can't be deleted.
   ALTER TABLE spreadsheets ADD COLUMN IF NOT EXISTS campaign_id INTEGER REFERENCES campaigns(id) ON DELETE RESTRICT;
   CREATE INDEX IF NOT EXISTS idx_spreadsheets_campaign ON spreadsheets(campaign_id);
@@ -365,6 +369,16 @@ const schema = `
     key VARCHAR(50) PRIMARY KEY,
     value JSONB NOT NULL,
     updated_at TIMESTAMP DEFAULT NOW()
+  );
+
+  -- Agent distribution presets (Admin → Spreadsheets): a named group of agents,
+  -- usable on any spreadsheet.
+  CREATE TABLE IF NOT EXISTS agent_presets (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    user_ids INTEGER[] NOT NULL DEFAULT '{}',
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
   );
 
   -- Starting column mapping for the softphone; admins edit it in Call Settings.

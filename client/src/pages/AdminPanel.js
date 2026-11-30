@@ -7,7 +7,7 @@ import AccountMenu from '../components/AccountMenu';
 import ExtractReport from '../components/ExtractReport';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
 import UsersTab from '../components/admin/UsersTab';
-import SpreadsheetsTab from '../components/admin/SpreadsheetsTab';
+import AgentDistribution from '../components/admin/AgentDistribution';
 import DropdownsTab from '../components/admin/DropdownsTab';
 import CampaignsTab from '../components/admin/CampaignsTab';
 import ActivityTab from '../components/admin/ActivityTab';
@@ -30,16 +30,12 @@ const TABS = [
 ];
 const TAB_KEY = 'admin-tab';
 
-// Someone counts as "actively editing" for this long after their last change.
-const ACTIVE_MS = 2 * 60 * 1000;
-
 export default function AdminPanel() {
   const { user, token } = useAuth();
   const navigate = useNavigate();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [spreadsheets, setSpreadsheets] = useState([]);
-  const [campaigns, setCampaigns] = useState([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [storedTab, setActiveTabState] = useState(() => {
@@ -54,7 +50,6 @@ export default function AdminPanel() {
     try { sessionStorage.setItem(TAB_KEY, key); } catch (e) { /* storage off */ }
   };
   const [liveActivity, setLiveActivity] = useState([]); // newest first, max 50
-  const [, setTick] = useState(0); // re-evaluates "actively editing" over time
 
   // Stable across renders: children use it as an effect dependency.
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
@@ -62,7 +57,6 @@ export default function AdminPanel() {
   useEffect(() => {
     loadUsers();
     loadSpreadsheets();
-    loadCampaigns();
   }, [headers]);
 
   function loadUsers() {
@@ -80,31 +74,6 @@ export default function AdminPanel() {
       .catch(() => setError('Failed to load spreadsheets.'));
   }
 
-  function loadCampaigns() {
-    fetch('/api/campaigns', { headers })
-      .then((res) => res.json())
-      .then((data) => setCampaigns(Array.isArray(data) ? data : []))
-      .catch(() => {});
-  }
-
-  const changeCampaign = async (sheet, campaignId) => {
-    setError('');
-    const res = await fetch(`/api/spreadsheets/${sheet.id}`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ campaign_id: campaignId ? Number(campaignId) : null }),
-    });
-    if (!res.ok) {
-      setError((await res.json().catch(() => ({}))).error || 'Failed to change campaign.');
-      return;
-    }
-    const campaign = campaigns.find((c) => String(c.id) === String(campaignId));
-    setSpreadsheets((prev) => prev.map((s) => (s.id === sheet.id
-      ? { ...s, campaign_id: campaign ? campaign.id : null, campaign_name: campaign ? campaign.name : null }
-      : s)));
-    loadCampaigns(); // spreadsheet counts changed
-  };
-
   // Live edits from every spreadsheet. Updates the list in place — with 100
   // people editing, refetching on every change would flood the server.
   useEffect(() => {
@@ -113,19 +82,9 @@ export default function AdminPanel() {
       setLiveActivity((prev) => [{ id: `${Date.now()}-${Math.random()}`, ...data, cellRef: data.cellRef || null }, ...prev].slice(0, 50));
       setSpreadsheets((prev) => prev.map((s) => (s.id === data.spreadsheetId ? { ...s, updated_at: data.timestamp } : s)));
     });
-    const timer = setInterval(() => setTick((t) => t + 1), 30000);
-    return () => {
-      clearInterval(timer);
-      socket.disconnect();
-    };
+    return () => socket.disconnect();
   }, [token]);
 
-  const activeEditors = (spreadsheetId) => {
-    const since = Date.now() - ACTIVE_MS;
-    return [...new Set(liveActivity
-      .filter((a) => a.spreadsheetId === spreadsheetId && new Date(a.timestamp).getTime() > since)
-      .map((a) => a.user))];
-  };
   // Ctrl/Cmd+click or middle-click opens it in a new browser tab.
   const openSheet = (id, e) => {
     if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(`/spreadsheet/${id}`, '_blank', 'noopener');
@@ -187,18 +146,16 @@ export default function AdminPanel() {
           <CampaignsTab
             headers={headers}
             agents={users.filter((u) => u.role === 'agent')}
-            onChanged={() => { loadCampaigns(); loadSpreadsheets(); loadUsers(); }}
+            onChanged={() => { loadSpreadsheets(); loadUsers(); }}
             {...messages}
           />
         )}
         {activeTab === 'spreadsheets' && (
-          <SpreadsheetsTab
+          <AgentDistribution
+            headers={headers}
             spreadsheets={spreadsheets}
-            campaigns={campaigns}
-            onChangeCampaign={changeCampaign}
-            activeEditors={activeEditors}
-            lastActivity={(id) => liveActivity.find((a) => a.spreadsheetId === id)}
-            onOpen={openSheet}
+            agents={users.filter((u) => u.role === 'agent')}
+            {...messages}
           />
         )}
         {activeTab === 'dropdowns' && <DropdownsTab headers={headers} readOnly={!user.is_system_admin} />}

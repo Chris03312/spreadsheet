@@ -67,7 +67,7 @@ function AgentList({ title, shown, total, query, setQuery, selected, setSelected
 // arrows to move the highlighted agents (› ‹) or every agent currently shown
 // in that list (» «) — so a search narrows what "all" moves.
 // `assigned` is a Set of agent ids; `onChange` receives the new Set.
-export default function AgentTransfer({ agents, assigned, onChange }) {
+export default function AgentTransfer({ agents, assigned, onChange, leftTitle = 'Unassigned agents', rightTitle = 'Assigned to this campaign' }) {
   const [leftSel, setLeftSel] = useState(new Set());
   const [rightSel, setRightSel] = useState(new Set());
   const [leftQuery, setLeftQuery] = useState('');
@@ -96,7 +96,7 @@ export default function AgentTransfer({ agents, assigned, onChange }) {
   return (
     <div className="transfer">
       <AgentList
-        title="Unassigned agents"
+        title={leftTitle}
         shown={leftShown}
         total={left.length}
         query={leftQuery}
@@ -121,7 +121,7 @@ export default function AgentTransfer({ agents, assigned, onChange }) {
         </button>
       </div>
       <AgentList
-        title="Assigned to this campaign"
+        title={rightTitle}
         shown={rightShown}
         total={right.length}
         query={rightQuery}

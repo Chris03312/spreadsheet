@@ -366,9 +366,10 @@ router.put('/users/:userId', admin, async (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters.' });
     }
     if (newPassword) {
-      // An admin-set password is temporary: the user picks their own at next sign-in.
+      // An admin-set password is temporary: the user picks their own at next sign-in
+      // (except the System Administrator).
       const changed = await pool.query(
-        `UPDATE users SET password = $1, must_change_password = true,
+        `UPDATE users SET password = $1, must_change_password = NOT is_system_admin,
                 password_enc = CASE WHEN role = 'agent' THEN $3 END WHERE id = $2`,
         [await bcrypt.hash(newPassword, 10), req.params.userId, encryptSecret(newPassword)]
       );

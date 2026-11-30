@@ -1247,6 +1247,9 @@ table:not(.htCore) tr:hover td {
 .campaign-panel-body { padding: 18px; display: flex; flex-direction: column; gap: 20px; }
 .campaign-name-row { display: flex; flex-wrap: wrap; gap: 14.5px; align-items: flex-end; }
 .campaign-name-row p { flex: 1 1 234px; margin: 0; line-height: 1.5; }
+.campaign-cleanup { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.campaign-cleanup input { margin-top: 3px; }
+.campaign-cleanup > span { display: flex; flex-direction: column; gap: 2px; line-height: 1.5; }
 .campaign-name-field { flex: 1 1 288px; display: flex; flex-direction: column; gap: 5.5px; font-size: 11px; font-weight: 600; }
 .campaign-name-field input { height: 36px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius); font: inherit; font-size: 11.5px; font-weight: 400; }
 .campaign-name-field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2.5px var(--accent-soft); }
@@ -1353,3 +1356,31 @@ table:not(.htCore) tr:hover td {
 /* Dropdowns: renaming a field or an option in place */
 .dd-rename-input { flex: 1; min-width: 0; height: 27px; padding: 0 7px; font: inherit; font-weight: 600; border: 1px solid #1a73e8; border-radius: 5.5px; }
 .dropdown-option-input { flex: 1; min-width: 0; height: 23.5px; padding: 0 5.5px; font: inherit; border: 1px solid #1a73e8; border-radius: 3.5px; }
+
+/* Spreadsheets: agent distribution card */
+.dist-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); padding: 18px; display: flex; flex-direction: column; gap: 18px; }
+.dist-card h3 { margin: 0 0 3.5px; font-size: 13.5px; font-weight: 700; }
+.dist-card p { margin: 0; line-height: 1.5; }
+.dist-card code { font-size: 10.5px; background: var(--surface-soft); border-radius: 5px; padding: 1px 5px; }
+.dist-step { display: flex; flex-direction: column; gap: 7px; }
+.dist-step-label { font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--text-secondary); }
+.dist-step select, .dist-presets input { height: 32px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); font: inherit; font-size: 11.5px; color: var(--text); }
+.dist-step > select { max-width: 396px; }
+.dist-tabs { display: flex; flex-wrap: wrap; gap: 7px; }
+.dist-tab { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.dist-tab:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.dist-tab.disabled { border-style: dashed; background: var(--bg); color: var(--text-muted); cursor: not-allowed; }
+.dist-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); font-size: 11.5px; font-weight: 600; }
+.dist-presets select { min-width: 198px; }
+.dist-presets-gap { flex: 1 1 18px; }
+.dist-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 11px; padding-top: 12.5px; border-top: 1px solid var(--border); }
+.dist-footer > span { flex: 1 1 288px; }
+.dist-last { align-self: flex-start; padding: 5.5px 9px; border-radius: 7px; background: #fff7ed; color: #9a3412; font-size: 11px; }
+.dist-queue-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 11px; }
+.dist-queue-head h3 { display: flex; align-items: center; gap: 7px; }
+.dist-queue-actions { display: flex; justify-content: flex-end; gap: 5.5px; }
+.dist-status { display: inline-block; padding: 2px 8px; border-radius: 899px; font-size: 10px; font-weight: 600; background: var(--surface-soft); color: var(--text-secondary); }
+.dist-status-running { background: #e0ecff; color: #1d4ed8; }
+.dist-status-done { background: var(--accent-soft); color: var(--accent-text); }
+.dist-status-error { background: #fee4e2; color: #b42318; }
+.dist-status-conflict { background: #fff7ed; color: #9a3412; }

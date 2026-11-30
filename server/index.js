@@ -65,6 +65,7 @@ app.use('/api/dnc', authenticate, requireRole('admin'), require('./routes/dnc'))
 app.use('/api/recordings', authenticate, require('./routes/recordings'));
 app.use('/api/jobs', authenticate, require('./routes/jobs'));
 app.use('/api/campaigns', authenticate, require('./routes/campaigns'));
+app.use('/api/distribution', authenticate, requireRole('admin'), require('./lib/privileges').requirePrivilege('manage_sheets'), require('./routes/distribution'));
 app.use('/api/reports', authenticate, requireRole('admin'), require('./lib/privileges').requirePrivilege('view_reports'), require('./routes/reports'));
 
 // The built React app. Deep links like /spreadsheet/12 get index.html;

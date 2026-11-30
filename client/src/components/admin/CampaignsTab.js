@@ -19,6 +19,7 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
   const [newName, setNewName] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [nameDraft, setNameDraft] = useState('');
+  const [cleanupDraft, setCleanupDraft] = useState(true);
   const [savedAgents, setSavedAgents] = useState(new Set()); // as on the server
   const [picked, setPicked] = useState(new Set()); // agent ids in the transfer lists (unsaved)
   const [summary, setSummary] = useState(null); // { spreadsheets, callsToday, answeredToday }
@@ -62,10 +63,12 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
     loadSelected(selectedId).catch(() => setError('Failed to load the campaign.'));
   }, [selectedId, loadSelected, setError]);
   useEffect(() => { if (selected) setNameDraft(selected.name); }, [selected && selected.id, selected && selected.name]); // eslint-disable-line
+  useEffect(() => { if (selected) setCleanupDraft(selected.auto_cleanup !== false); }, [selected && selected.id, selected && selected.auto_cleanup]); // eslint-disable-line
 
   const nameChanged = !!selected && nameDraft.trim() !== selected.name;
+  const cleanupChanged = !!selected && cleanupDraft !== (selected.auto_cleanup !== false);
   const agentsChanged = !sameSet(picked, savedAgents);
-  const dirty = nameChanged || agentsChanged;
+  const dirty = nameChanged || cleanupChanged || agentsChanged;
 
   const pick = async (c) => {
     if (c.id === selectedId) return;
@@ -100,7 +103,7 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
     if (!selected || !dirty || !nameDraft.trim()) return;
     setSaving(true); setError(''); setSuccess('');
     let ok = true;
-    if (nameChanged) ok = !!(await send(`/api/campaigns/${selected.id}`, 'PUT', { name: nameDraft.trim() }));
+    if (nameChanged || cleanupChanged) ok = !!(await send(`/api/campaigns/${selected.id}`, 'PUT', { name: nameDraft.trim(), auto_cleanup: cleanupDraft }));
     if (ok && agentsChanged) ok = !!(await send(`/api/campaigns/${selected.id}/agents`, 'PUT', { user_ids: [...picked] }));
     setSaving(false);
     if (ok) setSuccess(`${nameDraft.trim()}: saved · ${picked.size} agent${picked.size === 1 ? '' : 's'}.`);
@@ -109,7 +112,7 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
     if (onChanged) onChanged();
   };
 
-  const discard = () => { if (selected) { setNameDraft(selected.name); setPicked(savedAgents); } };
+  const discard = () => { if (selected) { setNameDraft(selected.name); setCleanupDraft(selected.auto_cleanup !== false); setPicked(savedAgents); } };
 
   const remove = async () => {
     if (!selected) return;
@@ -215,6 +218,14 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
                 </label>
                 <p className="admin-cell-muted">Imports and the user import match this name. Renaming keeps every spreadsheet and agent in the campaign.</p>
               </div>
+
+              <label className="campaign-cleanup">
+                <input type="checkbox" checked={cleanupDraft} onChange={(e) => setCleanupDraft(e.target.checked)} />
+                <span>
+                  <strong>Auto cleanup</strong>
+                  <span className="admin-cell-muted">Every night (12 AM–7 AM), delete this campaign's spreadsheets after 31 days and its call recordings after 7 days. Turn off to keep them.</span>
+                </span>
+              </label>
 
               <div className="campaign-block">
                 <h3><Users size={16} /> Agents in this campaign</h3>

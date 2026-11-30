@@ -405,7 +405,7 @@ health check starts failing. The monitor runs inside the Node server; no extra s
 
 Copy `/var/backups/spreadsheet/` off the server now and then.
 
-**Disk space for recordings:** about **0.5 MB per minute** of talk (≈ 30 MB per hour). Check with
+**Disk space for recordings:** about **0.5 MB per minute** of talk (≈ 30 MB per hour). The app deletes recordings **7 days** after upload (nightly between 12 AM and 7 AM, `server/retention.js`); the nightly backup copy above keeps its own copies until you delete them. Check with
 `du -sh /var/lib/spreadsheet/recordings`.
 
 To restore a dump:

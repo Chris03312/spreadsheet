@@ -21,7 +21,7 @@ function nameTaken(err, res) {
 router.get('/', async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT c.id, c.name, c.created_at,
+      `SELECT c.id, c.name, c.created_at, c.auto_cleanup,
               (SELECT COUNT(*) FROM spreadsheets s WHERE s.campaign_id = c.id)::int AS spreadsheet_count,
               (SELECT COUNT(*) FROM campaign_agents ca WHERE ca.campaign_id = c.id)::int AS agent_count
        FROM campaigns c
@@ -118,16 +118,18 @@ router.post('/', adminOnly, canManageCampaigns, async (req, res) => {
   }
 });
 
-// Rename; the campaign's compiled sheet is renamed to match.
+// Rename and/or turn the nightly cleanup on or off ({ name, auto_cleanup });
+// the campaign's compiled sheet is renamed to match.
 router.put('/:id', adminOnly, canManageCampaigns, async (req, res) => {
   const name = cleanName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Campaign name is required.' });
+  const autoCleanup = typeof req.body.auto_cleanup === 'boolean' ? req.body.auto_cleanup : null;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      'UPDATE campaigns SET name = $1 WHERE id = $2 RETURNING id, name, created_at',
-      [name, req.params.id]
+      'UPDATE campaigns SET name = $1, auto_cleanup = COALESCE($3, auto_cleanup) WHERE id = $2 RETURNING id, name, created_at, auto_cleanup',
+      [name, req.params.id, autoCleanup]
     );
     if (result.rows.length === 0) {
       await client.query('ROLLBACK');
