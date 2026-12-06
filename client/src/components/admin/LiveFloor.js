@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePaged } from './Pager';
 import { Loader2, RefreshCw, PhoneIncoming, PhoneOutgoing, Search } from 'lucide-react';
 import { formatDuration } from '../../lib/format';
@@ -37,6 +37,19 @@ export default function LiveFloor({ headers }) {
     return () => clearInterval(id);
   }, [load]);
 
+  // The tiles box ends at the bottom of the window, so only it scrolls, not the page.
+  const wrapRef = useRef(null);
+  const hasTiles = !!data && !error;
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = wrapRef.current;
+      if (el) el.style.maxHeight = `${Math.max(240, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - 24)}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [hasTiles, search, campaign]); // the box remounts after a "no match" filter
+
   const allAgents = useMemo(() => (data && data.agents) || [], [data]);
   const campaignNames = useMemo(() => [...new Set(allAgents.flatMap((a) => a.campaigns || []))].sort(), [allAgents]);
   // The totals and tiles follow the campaign filter and search.
@@ -55,9 +68,6 @@ export default function LiveFloor({ headers }) {
           <h2>Live Floor</h2>
           <p className="page-subtitle">Updates every 10 seconds. Times are from this server.</p>
         </div>
-        <button className="btn btn-sm btn-secondary" onClick={load} disabled={loading}>
-          <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
-        </button>
       </div>
 
       {error && <div className="error-msg">{error}</div>}
@@ -71,6 +81,9 @@ export default function LiveFloor({ headers }) {
           <option value="">All campaigns</option>
           {campaignNames.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
+        <button className="btn btn-sm btn-secondary live-refresh" onClick={load} disabled={loading}>
+          <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
+        </button>
       </div>
 
       <div className="live-summary">
@@ -85,7 +98,7 @@ export default function LiveFloor({ headers }) {
       ) : agents.length === 0 ? (
         <div className="goip-updated">{allAgents.length ? 'No agents match this campaign or search.' : 'No agent accounts yet.'}</div>
       ) : (
-        <div className="live-tiles-wrap">
+        <div className="live-tiles-wrap" ref={wrapRef}>
         <div className="live-tiles">
           {tiles.map((a) => {
             const st = STATUS[a.status] || STATUS.idle;

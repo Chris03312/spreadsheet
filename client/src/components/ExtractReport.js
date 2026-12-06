@@ -179,18 +179,20 @@ export default function ExtractReport({ headers }) {
   };
   const toggle = (h) => setChosen((list) => (list.includes(h) ? list.filter((x) => x !== h) : [...list, h]));
   const isSaved = presets.some((p) => p.name === presetName.trim());
+  const applied = presets.some((p) => p.name === presetName);
+  // The applied preset shows in the box; the trash icon beside it deletes it.
   const presetPicker = (
-    <>
-      <select value="" onChange={(e) => usePreset(e.target.value)} aria-label="Column presets">
+    <div className="extract-preset-row">
+      <select value={applied ? presetName : ''} onChange={(e) => usePreset(e.target.value)} aria-label="Column presets">
         <option value="">Column presets…</option>
         {presets.map((p) => <option key={p.name} value={p.name}>{p.name} ({p.columns.length} columns)</option>)}
       </select>
-      {presets.some((p) => p.name === presetName) && (
-        <button className="btn btn-sm btn-secondary" onClick={deletePreset} title="Delete this column preset">
-          <Trash2 size={14} /> Delete &quot;{presetName}&quot;
+      {applied && (
+        <button type="button" className="extract-preset-delete" onClick={deletePreset} title={`Delete the preset "${presetName}"`} aria-label={`Delete the preset ${presetName}`}>
+          <Trash2 size={15} />
         </button>
       )}
-    </>
+    </div>
   );
 
   return (
@@ -199,11 +201,16 @@ export default function ExtractReport({ headers }) {
         Rows from the spreadsheets and tabs you tick, keeping only rows with a value in the chosen column. The Excel has only the columns you tick, in the order you arrange them.
       </p>
       {msg && <div className={msg.type === 'error' ? 'error-msg' : 'success-msg'}>{msg.text}</div>}
-      {presets.length > 0 && !found && <div className="extract-controls">{presetPicker}</div>}
 
       <div className="extract-steps">
         <section className="extract-card">
           <h3>1. Which spreadsheets</h3>
+          {presets.length > 0 && (
+            <div className="extract-field">
+              <span>Column preset (optional)</span>
+              {presetPicker}
+            </div>
+          )}
           <label className="extract-field">
             <span>Campaign</span>
             <select value={campaignId} onChange={(e) => { setCampaignId(e.target.value); setFound(null); }}>
@@ -288,7 +295,6 @@ export default function ExtractReport({ headers }) {
                 <button className="btn btn-sm btn-secondary" onClick={() => setChosen((c) => [...c, ...shown.filter((h) => !c.includes(h))])}>All</button>
                 <button className="btn btn-sm btn-secondary" onClick={() => setChosen([])}>None</button>
               </div>
-              {presets.length > 0 && <div className="extract-toolbar-group">{presetPicker}</div>}
             </div>
             {!picked.size && <p className="extract-found">Tick spreadsheets or tabs on the left to see their columns.</p>}
             {/* One list: ticked columns first, in Excel order (drag or arrows), then the rest. */}

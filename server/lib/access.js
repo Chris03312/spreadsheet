@@ -10,7 +10,7 @@ async function getAccess(user, spreadsheetId) {
   if (!Number.isInteger(id)) return null;
 
   const { rows } = await pool.query(
-    `SELECT s.created_by,
+    `SELECT s.created_by, s.deleted_at,
             (s.created_by IS NULL OR cu.role = 'admin') AS admin_made,
             EXISTS (SELECT 1 FROM campaign_agents ca
                     WHERE ca.campaign_id = s.campaign_id AND ca.user_id = $2) AS assigned
@@ -23,7 +23,7 @@ async function getAccess(user, spreadsheetId) {
   const s = rows[0];
   if (user.role === 'admin') return 'admin';
   if (s.created_by === user.id) return 'owner';
-  if (s.admin_made && s.assigned) return 'agent';
+  if (s.admin_made && s.assigned && !s.deleted_at) return 'agent'; // trashed: admins and the owner only
   return null;
 }
 

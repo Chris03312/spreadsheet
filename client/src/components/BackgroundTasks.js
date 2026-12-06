@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle2, XCircle, X, Minus } from 'lucide-react';
+import { Loader2, CheckCircle2, XCircle, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { subscribe, dismissTask, cancelTask, setTokenGetter, downloadJobFile } from '../lib/backgroundTasks';
 
@@ -35,7 +35,8 @@ export default function BackgroundTasks() {
     });
   }, [tasks]);
 
-  // Minimized to a pill so it doesn't cover the page; pops open again when a task finishes.
+  // One card holding every task (4 in view, then it scrolls). Minimized to its header so
+  // it doesn't cover the page; pops open again when a task finishes.
   const [collapsed, setCollapsed] = useState(false);
   const finished = tasks.filter((t) => t.status === 'done' || t.status === 'failed').length;
   useEffect(() => { if (finished) setCollapsed(false); }, [finished]);
@@ -43,21 +44,24 @@ export default function BackgroundTasks() {
   if (!tasks.length) return null;
   const running = tasks.length - finished;
 
-  if (collapsed) {
-    return (
-      <div className="bg-tasks" role="status" aria-live="polite">
-        <button className="bg-tasks-pill" onClick={() => setCollapsed(false)} title="Show background tasks">
-          <Loader2 size={14} className="spin" /> {running} task{running === 1 ? '' : 's'} running
-        </button>
-      </div>
-    );
-  }
+  const title = running ? `${running} task${running === 1 ? '' : 's'} running` : `${tasks.length} finished`;
 
   return (
     <div className="bg-tasks" role="status" aria-live="polite">
-      <button className="bg-tasks-hide" onClick={() => setCollapsed(true)} title="Minimize">
-        <Minus size={14} /> Minimize
-      </button>
+      <div className={`bg-tasks-card${collapsed ? ' collapsed' : ''}`}>
+        <button
+          className="bg-tasks-head"
+          onClick={() => setCollapsed(!collapsed)}
+          title={collapsed ? 'Open' : 'Minimize'}
+          aria-expanded={!collapsed}
+        >
+          {running ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+          <span className="bg-tasks-title">{title}</span>
+          <span className="bg-tasks-count">{tasks.length}</span>
+          {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </button>
+        {!collapsed && (
+          <div className="bg-tasks-list">
       {tasks.map((t) => (
         <div key={t.id} className={`bg-task ${t.status}${leaving[t.id] ? ' leaving' : ''}`}>
           <span className="bg-task-icon">
@@ -93,6 +97,9 @@ export default function BackgroundTasks() {
           )}
         </div>
       ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -219,6 +219,9 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_dropdowns_header ON column_dropdowns(column_header);
   CREATE INDEX IF NOT EXISTS idx_activity_spreadsheet ON activity_log(spreadsheet_id);
   CREATE INDEX IF NOT EXISTS idx_sheets_spreadsheet ON sheets(spreadsheet_id);
+  -- Tab colour and hidden tabs (right-click menu on a tab).
+  ALTER TABLE sheets ADD COLUMN IF NOT EXISTS color VARCHAR(20);
+  ALTER TABLE sheets ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT false;
 
   -- Persisted column widths and row heights per spreadsheet + sheet
   CREATE TABLE IF NOT EXISTS spreadsheet_layouts (
@@ -303,6 +306,8 @@ const schema = `
   -- Set when an edit was refused and put back (e.g. a Dialing Time outside the
   -- allowed window): new_value is what was tried, old_value what was kept.
   ALTER TABLE cell_history ADD COLUMN IF NOT EXISTS note TEXT;
+  -- How the edit was made (typed, paste, cut, fill, undo, softphone…): Admin → Activity.
+  ALTER TABLE cell_history ADD COLUMN IF NOT EXISTS source TEXT;
   -- Admin Activity feed: newest first across all spreadsheets.
   CREATE INDEX IF NOT EXISTS idx_cell_history_created ON cell_history(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at DESC);

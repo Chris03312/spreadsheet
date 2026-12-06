@@ -177,7 +177,7 @@ export default function Softphone({
     fetch(`/api/spreadsheets/${link.spreadsheetId}/sheets/${link.sheetId}/cells`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cells: cells.map((c) => ({ row_index: row, col_index: c.col, value: c.value })) }),
+      body: JSON.stringify({ source: 'softphone', cells: cells.map((c) => ({ row_index: row, col_index: c.col, value: c.value })) }),
     }).catch(() => {});
   };
   // The cells of `link`'s row whose header matches one of the admin's fragments for `field`.
@@ -210,6 +210,8 @@ export default function Softphone({
   // waits for before it moves on.
   const sheetWrapUpFields = (() => {
     const names = Array.isArray(callColumns.wrapUp) ? callColumns.wrapUp : [];
+    // Never saved (older settings): only the disposition is required, as before.
+    const requiredNames = Array.isArray(callColumns.wrapUpRequired) ? new Set(callColumns.wrapUpRequired.map((n) => String(n).toLowerCase())) : null;
     const headers = (headerByColRef && headerByColRef.current) || {};
     const texts = (headerTextRef && headerTextRef.current) || {};
     const seen = new Set();
@@ -224,11 +226,11 @@ export default function Softphone({
       const col = Number(entry[0]);
       if (seen.has(col)) continue;
       seen.add(col);
-      fields.push({ col, header: entry[1], label: texts[col] || name, options: dropdowns[entry[1]] || [] });
+      fields.push({ col, header: entry[1], label: texts[col] || name, options: dropdowns[entry[1]] || [], required: requiredNames ? requiredNames.has(String(name).toLowerCase()) : null });
     }
     let outcomeIndex = fields.findIndex((f) => /disposition/i.test(f.header));
     if (outcomeIndex < 0) outcomeIndex = fields.findIndex((f) => /result/i.test(f.header));
-    fields.forEach((f, i) => { f.isOutcome = i === outcomeIndex; });
+    fields.forEach((f, i) => { f.isOutcome = i === outcomeIndex; if (f.required === null) f.required = f.isOutcome; });
     return fields;
   })();
   // The form on screen: the ended call's (from its sheet), else this sheet's.
@@ -236,7 +238,9 @@ export default function Softphone({
   const outcomeCol = wrapUpFields.find((f) => f.isOutcome) || null;
   const outcomeColRef = useRef(outcomeCol ? outcomeCol.col : null);
   outcomeColRef.current = outcomeCol ? outcomeCol.col : null;
-  const resultMissing = wrapUpFields.length ? (outcomeCol ? !result : false) : !result;
+  const resultMissing = wrapUpFields.length
+    ? wrapUpFields.some((f) => f.required && !String((f.isOutcome ? result : fieldValues[f.col]) || '').trim())
+    : !result;
 
   useEffect(() => {
     if (!socket) return undefined;
@@ -437,8 +441,7 @@ export default function Softphone({
     if (!wrapUp || savingResult) return;
     const { link } = wrapUp;
     const fields = link.fields;
-    const needsResult = fields.length === 0 || outcomeColRef.current !== null;
-    if (needsResult && !result) return;
+    if (resultMissing) return;
     setSavingResult(true);
     const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const cells = [];
@@ -600,7 +603,7 @@ export default function Softphone({
                   </div>
                   <div className="softphone-wrapup-head">
                     <strong>{wrapUpFields.length ? 'Finish this call' : 'How did the call go?'}</strong>
-                    {(!wrapUpFields.length || outcomeCol) && <span className="softphone-required">Result required</span>}
+                    {(!wrapUpFields.length || (outcomeCol && outcomeCol.required)) && <span className="softphone-required">Result required</span>}
                   </div>
                   {wrapUpFields.length > 0 ? (
                     <div className="softphone-wrapup-fields">
@@ -609,7 +612,7 @@ export default function Softphone({
                         const setValue = (v) => (f.isOutcome ? setResult(v) : setFieldValues((prev) => ({ ...prev, [f.col]: v })));
                         return (
                           <label className="softphone-wrapup-field" key={f.col}>
-                            <span>{f.label}{f.isOutcome && <span className="softphone-required">Required</span>}</span>
+                            <span>{f.label}{f.required && <span className="softphone-required">Required</span>}</span>
                             {f.options.length > 0 ? (
                               <select value={value} onChange={(e) => setValue(e.target.value)}>
                                 <option value="">Choose…</option>

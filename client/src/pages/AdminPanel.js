@@ -86,9 +86,11 @@ export default function AdminPanel() {
   }, [token]);
 
   // Ctrl/Cmd+click or middle-click opens it in a new browser tab.
-  const openSheet = (id, e) => {
-    if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(`/spreadsheet/${id}`, '_blank', 'noopener');
-    else navigate(`/spreadsheet/${id}`);
+  // spot: { sheet, row, col } to land on that tab and cell (Activity → Open).
+  const openSheet = (id, e, spot) => {
+    const url = `/spreadsheet/${id}${spot ? `?sheet=${spot.sheet}&row=${spot.row}&col=${spot.col}` : ''}`;
+    if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(url, '_blank', 'noopener');
+    else navigate(url);
   };
   const messages = { setError, setSuccess };
 

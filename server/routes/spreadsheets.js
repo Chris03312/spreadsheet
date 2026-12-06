@@ -242,6 +242,9 @@ router.delete('/:id', requireSpreadsheetAccess('manage'), sheetsPriv, async (req
       return res.status(403).json({ error: 'You can only move your own spreadsheets to Trash.' });
     }
     await pool.query('UPDATE spreadsheets SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1', [req.params.id]);
+    // Everyone who has it open is sent back to their spreadsheets.
+    const io = req.app.get('io');
+    if (io) io.to(`spreadsheet:${req.params.id}`).emit('spreadsheet-trashed', { spreadsheetId: Number(req.params.id), by: req.user.full_name || req.user.username });
     res.json({ message: 'Spreadsheet moved to Trash.' });
   } catch (err) {
     res.status(500).json({ error: 'Server error.' });

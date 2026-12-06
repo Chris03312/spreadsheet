@@ -4,6 +4,7 @@ const pool = require('../db/pool');
 const { requireSpreadsheetAccess } = require('../middleware/auth');
 const { cellRef, logActivity, sheetBelongsTo, broadcastToSheet, notifyAdmins } = require('../lib/cells');
 const rowOrder = require('../lib/rowOrder');
+const { requireSheetEdit } = require('../lib/privileges');
 
 const router = express.Router();
 const canView = requireSpreadsheetAccess('view');
@@ -28,7 +29,7 @@ router.get('/:id/comments', canView, async (req, res) => {
   }
 });
 
-router.post('/:id/comments', canView, async (req, res) => {
+router.post('/:id/comments', canView, requireSheetEdit, async (req, res) => {
   try {
     const { sheet_id, comment } = req.body;
     const row = Number(req.body.row_index);
@@ -59,7 +60,7 @@ router.post('/:id/comments', canView, async (req, res) => {
   }
 });
 
-router.delete('/:id/comments/:commentId', canView, async (req, res) => {
+router.delete('/:id/comments/:commentId', canView, requireSheetEdit, async (req, res) => {
   try {
     const found = await pool.query(
       'SELECT * FROM cell_comments WHERE id = $1 AND spreadsheet_id = $2',

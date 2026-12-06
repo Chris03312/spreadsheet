@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { formatTime } from '../../lib/format';
+import { SOURCE_TAGS } from '../admin/ActivityTab';
 
 // Edit history of one cell (like "Show edit history" in Google Sheets):
 // every change with the previous value, the new value, who and when.
@@ -21,7 +22,7 @@ export default function CellHistoryModal({ spreadsheetId, sheetId, cell, cellNam
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
         <h2>Edit history · {cellName}</h2>
-        {columnName && <p className="modal-subtitle">Column: {columnName}</p>}
+        {columnName && <p className="modal-subtitle">Column: {columnName}{history && history.length > 0 && ` · ${history.length}${history.length === 200 ? '+' : ''} edit${history.length === 1 ? '' : 's'}${history.length === 200 ? ' (latest 200 shown)' : ''}`}</p>}
         {error && <div className="error-msg">{error}</div>}
         {history === null ? (
           <p style={muted}>Loading…</p>
@@ -32,7 +33,10 @@ export default function CellHistoryModal({ spreadsheetId, sheetId, cell, cellNam
             {history.map((h) => (
               <div key={h.id} className={`cell-history-item${h.note ? ' reverted' : ''}`}>
                 <div className="cell-history-meta">
-                  <strong>{h.full_name || h.username || 'Unknown'}</strong>
+                  <strong>
+                    {h.full_name || h.username || 'Unknown'}
+                    {SOURCE_TAGS[h.source] && <span className="cell-history-source">{SOURCE_TAGS[h.source]}</span>}
+                  </strong>
                   <span>{formatTime(h.created_at, true)}</span>
                 </div>
                 {h.note ? (

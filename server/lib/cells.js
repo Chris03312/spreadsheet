@@ -46,8 +46,9 @@ function touchSpreadsheet(spreadsheetId, client = pool) {
 // Batch upsert of { row, col, value, formula } cells, 16,000 per statement.
 // skipBlank: true for imports (don't store empty cells); false for edits,
 // where an empty value means the user cleared the cell.
-// history: true records each changed value in cell_history (edits, not imports).
-async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skipBlank = true, history = false } = {}) {
+// history: true records each changed value in cell_history (edits, not imports),
+// with `source`: how it was made (typed, paste, cut, fill, undo, softphone…).
+async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skipBlank = true, history = false, source = null } = {}) {
   // Postgres rejects an upsert that touches the same key twice, so keep the
   // last value per cell.
   const byKey = new Map();
@@ -97,13 +98,13 @@ async function upsertCells(client, spreadsheetId, sheetId, cells, userId, { skip
       const changed = part.filter(([row, col, value]) => (before.get(`${row}:${col}`) || '') !== value);
       if (changed.length) {
         await client.query(
-          `INSERT INTO cell_history (spreadsheet_id, sheet_id, row_index, col_index, old_value, new_value, user_id)
-           SELECT $1, $2, x.r, x.c, x.o, x.n, $3
+          `INSERT INTO cell_history (spreadsheet_id, sheet_id, row_index, col_index, old_value, new_value, user_id, source)
+           SELECT $1, $2, x.r, x.c, x.o, x.n, $3, $8
            FROM unnest($4::int[], $5::int[], $6::text[], $7::text[]) AS x(r, c, o, n)`,
           [
             spreadsheetId, sheetId, userId,
             changed.map((c) => c[0]), changed.map((c) => c[1]),
-            changed.map(([row, col]) => before.get(`${row}:${col}`) || ''), changed.map((c) => c[2]),
+            changed.map(([row, col]) => before.get(`${row}:${col}`) || ''), changed.map((c) => c[2]), source,
           ]
         );
       }

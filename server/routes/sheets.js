@@ -16,7 +16,7 @@ const { cached, invalidateSheet } = require('../lib/sheetCache');
 const { canManage: canManageAccess } = require('../lib/access');
 const { applyDialingRule } = require('../lib/dialingRule');
 const { leadColumns, buildLeads, isMine, softphoneColumns } = require('../lib/leads');
-const { can, DENIED } = require('../lib/privileges');
+const { can, DENIED, requireSheetEdit } = require('../lib/privileges');
 const rowOrder = require('../lib/rowOrder');
 const { getSetting } = require('../lib/settings');
 const { startJob, publicJob } = require('../lib/jobs');
@@ -108,10 +108,13 @@ function tabsChanged(req) {
 
 // ---- Sheets (tabs) ----
 
+const TAB_COLS = 'id, spreadsheet_id, name, position, color, hidden';
+const TAB_COLOR = /^#[0-9a-f]{6}$/i;
+
 router.get('/:id/sheets', canView, async (req, res) => {
   try {
     const result = await pool.query(
-      'SELECT id, spreadsheet_id, name, position FROM sheets WHERE spreadsheet_id = $1 ORDER BY position, id',
+      `SELECT ${TAB_COLS} FROM sheets WHERE spreadsheet_id = $1 ORDER BY position, id`,
       [req.params.id]
     );
     res.json(result.rows);
@@ -125,11 +128,16 @@ router.post('/:id/sheets', canManage, async (req, res) => {
   try {
     const name = String(req.body.name || '').trim().slice(0, 255);
     if (!name) return res.status(400).json({ error: 'Sheet name is required.' });
+    // after_sheet_id: put it right after that tab (the open one), like Google Sheets; else at the end.
+    const after = Number.isInteger(Number(req.body.after_sheet_id)) && Number(req.body.after_sheet_id) > 0 ? Number(req.body.after_sheet_id) : null;
     const result = await pool.query(
-      `INSERT INTO sheets (spreadsheet_id, name, position)
-       SELECT $1, $2, COALESCE(MAX(position), -1) + 1 FROM sheets WHERE spreadsheet_id = $1
-       RETURNING id, spreadsheet_id, name, position`,
-      [req.params.id, name]
+      `WITH src AS (SELECT position FROM sheets WHERE id = $3 AND spreadsheet_id = $1),
+            shifted AS (UPDATE sheets SET position = position + 1
+                        WHERE spreadsheet_id = $1 AND position > (SELECT position FROM src) RETURNING id)
+       INSERT INTO sheets (spreadsheet_id, name, position)
+       SELECT $1, $2, COALESCE((SELECT position FROM src) + 1, (SELECT COALESCE(MAX(position), -1) + 1 FROM sheets WHERE spreadsheet_id = $1))
+       RETURNING ${TAB_COLS}`,
+      [req.params.id, name, after]
     );
     await logActivity(req.params.id, req.user.id, 'add_sheet', `Added sheet "${name}"`);
     tabsChanged(req);
@@ -140,22 +148,68 @@ router.post('/:id/sheets', canManage, async (req, res) => {
   }
 });
 
+// Body: any of { name, color ('#rrggbb' or null), hidden }.
 router.put('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) => {
   try {
-    const name = String(req.body.name || '').trim().slice(0, 255);
-    if (!name) return res.status(400).json({ error: 'Sheet name is required.' });
-    const result = await pool.query(
-      'UPDATE sheets SET name = $1 WHERE id = $2 RETURNING id, spreadsheet_id, name, position',
-      [name, req.params.sheetId]
-    );
-    await logActivity(req.params.id, req.user.id, 'rename_sheet', `Renamed sheet to "${name}"`);
+    const body = req.body || {};
+    const sets = [];
+    const vals = [];
+    const notes = [];
+    if (body.name !== undefined) {
+      const name = String(body.name || '').trim().slice(0, 255);
+      if (!name) return res.status(400).json({ error: 'Sheet name is required.' });
+      vals.push(name); sets.push(`name = $${vals.length}`); notes.push(`Renamed sheet to "${name}"`);
+    }
+    if (body.color !== undefined) {
+      if (body.color !== null && !TAB_COLOR.test(body.color)) return res.status(400).json({ error: 'Invalid colour.' });
+      vals.push(body.color); sets.push(`color = $${vals.length}`);
+    }
+    if (body.hidden !== undefined) {
+      const hidden = body.hidden === true;
+      if (hidden) {
+        const { rows } = await pool.query('SELECT count(*)::int AS n FROM sheets WHERE spreadsheet_id = $1 AND NOT hidden AND id <> $2', [req.params.id, req.params.sheetId]);
+        if (rows[0].n === 0) return res.status(400).json({ error: 'At least one sheet must stay visible.' });
+      }
+      vals.push(hidden); sets.push(`hidden = $${vals.length}`); notes.push(hidden ? 'Hid a sheet' : 'Unhid a sheet');
+    }
+    if (!sets.length) return res.status(400).json({ error: 'Nothing to change.' });
+    vals.push(req.params.sheetId);
+    const result = await pool.query(`UPDATE sheets SET ${sets.join(', ')} WHERE id = $${vals.length} RETURNING ${TAB_COLS}`, vals);
+    for (const note of notes) await logActivity(req.params.id, req.user.id, 'update_sheet', note);
     tabsChanged(req);
     res.json(result.rows[0]);
   } catch (err) {
-    console.error('Rename sheet error:', err);
+    console.error('Update sheet error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });
+
+// Copies a tab (values, formatting, row order, sizes, layout) right after it as
+// "Copy of <name>". History, comments and call logs stay with the original.
+router.post('/:id/sheets/:sheetId/duplicate', canManage, sheetParam, withTransaction('Duplicate sheet', async (req, client) => {
+  const from = req.params.sheetId;
+  const id = req.params.id;
+  const { rows: [src] } = await client.query('SELECT name, position, color FROM sheets WHERE id = $1', [from]);
+  await client.query('UPDATE sheets SET position = position + 1 WHERE spreadsheet_id = $1 AND position > $2', [id, src.position]);
+  const { rows: [tab] } = await client.query(
+    `INSERT INTO sheets (spreadsheet_id, name, position, color) VALUES ($1, $2, $3, $4) RETURNING ${TAB_COLS}`,
+    [id, `Copy of ${src.name}`.slice(0, 255), src.position + 1, src.color]
+  );
+  const to = tab.id;
+  await client.query('INSERT INTO sheet_rows (sheet_id, rid, ord) SELECT $2, rid, ord FROM sheet_rows WHERE sheet_id = $1', [from, to]);
+  await client.query(`INSERT INTO cells (spreadsheet_id, sheet_id, row_index, col_index, value, formula, updated_by)
+    SELECT spreadsheet_id, $2, row_index, col_index, value, formula, $3 FROM cells WHERE sheet_id = $1`, [from, to, req.user.id]);
+  await client.query(`INSERT INTO cell_styles (spreadsheet_id, sheet_id, row_index, col_index, bold, italic, color, background, highlighted, highlight_color, extra)
+    SELECT spreadsheet_id, $2, row_index, col_index, bold, italic, color, background, highlighted, highlight_color, extra FROM cell_styles WHERE sheet_id = $1`, [from, to]);
+  await client.query(`INSERT INTO column_styles (spreadsheet_id, sheet_id, col_index, style)
+    SELECT spreadsheet_id, $2, col_index, style FROM column_styles WHERE sheet_id = $1`, [from, to]);
+  await client.query(`INSERT INTO spreadsheet_layouts (spreadsheet_id, sheet_id, layout_type, index, size)
+    SELECT spreadsheet_id, $2, layout_type, index, size FROM spreadsheet_layouts WHERE sheet_id = $1`, [from, to]);
+  await client.query(`INSERT INTO sheet_config (sheet_id, spreadsheet_id, config, updated_by)
+    SELECT $2, spreadsheet_id, config, $3 FROM sheet_config WHERE sheet_id = $1`, [from, to, req.user.id]);
+  await logActivity(id, req.user.id, 'add_sheet', `Duplicated sheet "${src.name}"`, client);
+  return { status: 201, body: tab, after: () => tabsChanged(req) };
+}));
 
 router.delete('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) => {
   try {
@@ -163,6 +217,8 @@ router.delete('/:id/sheets/:sheetId', canManage, sheetParam, async (req, res) =>
     if (count.rows[0].n <= 1) {
       return res.status(400).json({ error: 'Cannot delete the only sheet.' });
     }
+    const visible = await pool.query('SELECT count(*)::int AS n FROM sheets WHERE spreadsheet_id = $1 AND NOT hidden AND id <> $2', [req.params.id, req.params.sheetId]);
+    if (visible.rows[0].n === 0) return res.status(400).json({ error: 'Unhide another sheet before deleting the last visible one.' });
     await pool.query('DELETE FROM sheets WHERE id = $1', [req.params.sheetId]);
     await logActivity(req.params.id, req.user.id, 'delete_sheet', 'Deleted sheet');
     tabsChanged(req);
@@ -195,7 +251,7 @@ router.get('/:id/sheets/:sheetId/config', canView, sheetParam, async (req, res) 
 
 // Body: { config: { merge?, borderInfo?, conditionFormat?, frozen?, rowhidden?, colhidden? } }.
 // Only the keys sent are replaced; keys the caller may not change are ignored.
-router.put('/:id/sheets/:sheetId/config', canView, sheetParam, async (req, res) => {
+router.put('/:id/sheets/:sheetId/config', canView, requireSheetEdit, sheetParam, async (req, res) => {
   const incoming = req.body && req.body.config;
   if (!incoming || typeof incoming !== 'object') return res.status(400).json({ error: 'config is required.' });
   const manager = canManageAccess(req.spreadsheetAccess);
@@ -219,6 +275,217 @@ router.put('/:id/sheets/:sheetId/config', canView, sheetParam, async (req, res) 
     res.json({ message: 'Sheet layout saved.' });
   } catch (err) {
     console.error('Save sheet config error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Merge / unmerge cells, like Google Sheets' Merge menu. Anyone who can edit the sheet.
+// Body: { kind: 'all' | 'horizontal' | 'vertical' | 'unmerge' | 'restore', ranges: [{ r, c, rs, cs }],
+//        merges?: [{ r, c, rs, cs }] (restore: exactly these inside the ranges; for undo/redo) }
+// in rows on screen. Every merge touching a range is replaced. Values in the
+// covered cells are kept (they show again after Unmerge). Saved by row id, so
+// a merge moves with its rows when rows are inserted above it.
+const MERGE_KINDS = new Set(['all', 'horizontal', 'vertical', 'unmerge', 'restore']);
+const MAX_SHEET_MERGES = 20000;
+const okInt = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+const overlaps = (a, b) => a.r < b.r + b.rs && b.r < a.r + a.rs && a.c < b.c + b.cs && b.c < a.c + a.cs;
+
+router.put('/:id/sheets/:sheetId/merges', canView, requireSheetEdit, sheetParam, withTransaction('Merge cells', async (req, client) => {
+  const { kind } = req.body || {};
+  const ranges = (Array.isArray(req.body && req.body.ranges) ? req.body.ranges : [])
+    .map((g) => ({ r: Number(g && g.r), c: Number(g && g.c), rs: Number(g && g.rs), cs: Number(g && g.cs) }))
+    .filter((g) => okInt(g.r, 0, 10000000) && okInt(g.c, 0, 100000) && okInt(g.rs, 1, 1000000) && okInt(g.cs, 1, 1000))
+    .slice(0, 50);
+  if (!MERGE_KINDS.has(kind) || !ranges.length) return { status: 400, body: { error: 'Choose cells to merge.' } };
+  if (req.spreadsheetAccess === 'agent' && ranges.some((g) => g.r === 0)) return { status: 403, body: { error: 'The header row can only be changed by an admin.' } };
+  const { sheetId, id } = req.params;
+
+  await client.query('SELECT pg_advisory_xact_lock($1)', [Number(sheetId)]); // one merge change per sheet at a time
+  const { rows } = await client.query('SELECT config FROM sheet_config WHERE sheet_id = $1', [sheetId]);
+  const order = await rowOrder.getOrder(sheetId);
+  const existing = ((rows[0] && rows[0].config.merges) || [])
+    .map((m) => ({ ...m, r: order.pos.has(m.r) ? order.pos.get(m.r) : -1 }))
+    .filter((m) => m.r >= 0);
+  const merges = existing.filter((m) => !ranges.some((g) => overlaps(m, g)));
+  if (kind === 'restore') {
+    (Array.isArray(req.body.merges) ? req.body.merges : []).slice(0, MAX_SHEET_MERGES)
+      .map((g) => ({ r: Number(g && g.r), c: Number(g && g.c), rs: Number(g && g.rs), cs: Number(g && g.cs) }))
+      .filter((g) => okInt(g.r, 0, 10000000) && okInt(g.c, 0, 100000) && okInt(g.rs, 1, 1000000) && okInt(g.cs, 1, 1000) && g.rs * g.cs > 1)
+      .forEach((g) => merges.push(g));
+  } else if (kind !== 'unmerge') {
+    for (const g of ranges) {
+      if (kind === 'all' && g.rs * g.cs > 1) merges.push(g);
+      if (kind === 'horizontal' && g.cs > 1) for (let i = 0; i < g.rs && merges.length <= MAX_SHEET_MERGES; i += 1) merges.push({ r: g.r + i, c: g.c, rs: 1, cs: g.cs });
+      if (kind === 'vertical' && g.rs > 1) for (let j = 0; j < g.cs; j += 1) merges.push({ r: g.r, c: g.c + j, rs: g.rs, cs: 1 });
+    }
+  }
+  if (merges.length > MAX_SHEET_MERGES) return { status: 400, body: { error: `A sheet can have at most ${MAX_SHEET_MERGES.toLocaleString()} merged ranges.` } };
+
+  // Rows on screen -> row ids (adds rows when a merge reaches past the last one).
+  const last = merges.reduce((m, g) => Math.max(m, g.r + g.rs - 1), -1);
+  const rids = merges.length ? await rowOrder.ridsForWrite(client, sheetId, [...merges.map((g) => g.r), last]) : [];
+  const saved = merges.map((g, i) => ({ r: rids[i], c: g.c, rs: g.rs, cs: g.cs }));
+  await client.query(
+    `INSERT INTO sheet_config (sheet_id, spreadsheet_id, config, updated_by, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, NOW())
+     ON CONFLICT (sheet_id) DO UPDATE
+       SET config = sheet_config.config || EXCLUDED.config, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+    [sheetId, id, JSON.stringify({ merges: saved }), req.user.id]
+  );
+  await logActivity(id, req.user.id, 'merge', kind === 'unmerge' ? 'Unmerged cells' : kind === 'restore' ? 'Undid a merge change' : 'Merged cells', client);
+  const shown = merges.map(({ r, c, rs, cs }) => ({ r, c, rs, cs }));
+  return { body: { merges: shown }, after: () => broadcastToSheet(req, sheetId, 'merges-changed', { sheetId: Number(sheetId) }) };
+}));
+
+// ---- Filter (one per tab, shared: everyone in the tab sees the same rows) ----
+// config.filter: null (off) or { cols: { [col]: { values?: string[], contains?: string } }, sort? }.
+// values: the cell (trimmed; '' = blank) must be one of them. contains: case-insensitive text.
+// sort: { col, by: 'az' | 'num' | 'fill' | 'text', dir: 'asc' | 'desc', color? } orders the
+// rows shown (az: A-Z; num: lowest first; fill/text: that colour first). Blanks go last.
+// Only what's shown changes; the rows themselves keep their order. Row 1 (the header) stays on top.
+const MAX_FILTER_VALUES = 5000;
+
+function cleanFilter(raw) {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const cols = {};
+  for (const [k, f] of Object.entries(raw.cols || {})) {
+    const col = Number(k);
+    if (!okInt(col, 0, 1000) || !f || typeof f !== 'object') continue;
+    const out = {};
+    if (Array.isArray(f.values)) {
+      if (f.values.length > MAX_FILTER_VALUES) return undefined;
+      out.values = [...new Set(f.values.map((v) => String(v ?? '').trim().slice(0, 500)))];
+    }
+    const contains = String(f.contains || '').trim().slice(0, 200);
+    if (contains) out.contains = contains;
+    if (out.values || out.contains) cols[col] = out;
+  }
+  const s0 = raw.sort;
+  if (s0 && typeof s0 === 'object') {
+    const col = Number(s0.col);
+    const by = ['az', 'num', 'fill', 'text'].includes(s0.by) ? s0.by : null;
+    const color = String(s0.color || '').trim().toLowerCase();
+    if (!okInt(col, 0, 1000) || !by) return undefined;
+    if ((by === 'fill' || by === 'text') && !/^#[0-9a-f]{3,8}$/.test(color)) return undefined;
+    return { cols, sort: { col, by, dir: s0.dir === 'desc' ? 'desc' : 'asc', ...(by === 'fill' || by === 'text' ? { color } : {}) } };
+  }
+  return { cols };
+}
+
+const likeEscape = (t) => t.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+
+// Rows shown by the filter, as positions (row 0 first), or null when nothing is filtered.
+async function filterRows(spreadsheetId, sheetId) {
+  const { rows } = await pool.query("SELECT config->'filter' AS filter FROM sheet_config WHERE sheet_id = $1", [sheetId]);
+  const filter = rows[0] && rows[0].filter;
+  const crit = filter ? Object.entries(filter.cols || {}) : [];
+  const sort = filter && filter.sort;
+  if (!crit.length && !sort) return null;
+  const params = [sheetId, spreadsheetId];
+  let sql = 'SELECT r.rid FROM sheet_rows r';
+  const where = ['r.sheet_id = $1'];
+  crit.forEach(([col, f], i) => {
+    params.push(Number(col));
+    sql += ` LEFT JOIN cells c${i} ON c${i}.spreadsheet_id = $2 AND c${i}.sheet_id = $1 AND c${i}.row_index = r.rid AND c${i}.col_index = $${params.length}`;
+    if (Array.isArray(f.values)) {
+      params.push(f.values);
+      where.push(`btrim(COALESCE(c${i}.value, '')) = ANY($${params.length}::text[])`);
+    }
+    if (f.contains) {
+      params.push(`%${likeEscape(f.contains)}%`);
+      where.push(`COALESCE(c${i}.value, '') ILIKE $${params.length}`);
+    }
+  });
+  let orderBy = 'r.ord, r.rid';
+  if (sort) {
+    params.push(sort.col);
+    const sc = params.length;
+    if (sort.by === 'az' || sort.by === 'num') {
+      sql += ` LEFT JOIN cells cs ON cs.spreadsheet_id = $2 AND cs.sheet_id = $1 AND cs.row_index = r.rid AND cs.col_index = $${sc}`;
+      const clean = "regexp_replace(btrim(COALESCE(cs.value, '')), '[,\\s₱$%]', '', 'g')";
+      const key = sort.by === 'az'
+        ? "NULLIF(lower(btrim(COALESCE(cs.value, ''))), '')"
+        : `CASE WHEN ${clean} ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN ${clean}::numeric END`;
+      orderBy = `(${key}) IS NULL, ${key} ${sort.dir === 'desc' ? 'DESC' : 'ASC'}, r.ord, r.rid`;
+    } else {
+      sql += ` LEFT JOIN cell_styles st ON st.spreadsheet_id = $2 AND st.sheet_id = $1 AND st.row_index = r.rid AND st.col_index = $${sc}`;
+      params.push(sort.color);
+      const colStyle = `(SELECT style FROM column_styles WHERE spreadsheet_id = $2 AND sheet_id = $1 AND col_index = $${sc})`;
+      const shade = sort.by === 'fill'
+        ? `lower(CASE WHEN st.highlighted THEN COALESCE(st.highlight_color, '#d1fae5') ELSE COALESCE(st.background, ${colStyle}->>'background') END)`
+        : `lower(COALESCE(st.color, ${colStyle}->>'color'))`;
+      orderBy = `(${shade} IS NOT DISTINCT FROM $${params.length}) DESC, r.ord, r.rid`;
+    }
+  }
+  const order = await rowOrder.getOrder(sheetId);
+  const { rows: hits } = await pool.query(`${sql} WHERE ${where.join(' AND ')} ORDER BY ${orderBy}`, params);
+  // In the query's order (position order, or the sort's); the header row is always first.
+  const shown = hits.map((h) => order.pos.get(h.rid)).filter((p) => p > 0);
+  return [0, ...shown];
+}
+
+router.get('/:id/sheets/:sheetId/filter-rows', canView, sheetParam, async (req, res) => {
+  try {
+    const rows = await cached(req.params.sheetId, 'filter-rows', () => filterRows(req.params.id, req.params.sheetId));
+    res.json({ rows });
+  } catch (err) {
+    console.error('Filter rows error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The values of one column (below the header) for the filter menu: [{ value, count }].
+router.get('/:id/sheets/:sheetId/filter-values', canView, sheetParam, async (req, res) => {
+  const col = Number(req.query.col);
+  if (!okInt(col, 0, 1000)) return res.status(400).json({ error: 'col is required.' });
+  try {
+    const { sheetId, id } = req.params;
+    const order = await rowOrder.getOrder(sheetId);
+    const header = order.rids.length ? order.rids[0] : -1;
+    const { rows } = await pool.query(
+      `SELECT btrim(COALESCE(c.value, '')) AS value, count(*)::int AS count
+       FROM sheet_rows r
+       LEFT JOIN cells c ON c.spreadsheet_id = $2 AND c.sheet_id = $1 AND c.row_index = r.rid AND c.col_index = $3
+       WHERE r.sheet_id = $1 AND r.rid <> $4
+       GROUP BY 1 ORDER BY 1 LIMIT ${MAX_FILTER_VALUES + 1}`,
+      [sheetId, id, col, header]
+    );
+    const { rows: shades } = await pool.query(
+      `SELECT DISTINCT lower(CASE WHEN highlighted THEN COALESCE(highlight_color, '#d1fae5') ELSE background END) AS fill, lower(color) AS text
+       FROM cell_styles WHERE spreadsheet_id = $2 AND sheet_id = $1 AND col_index = $3 AND row_index <> $4 LIMIT 500`,
+      [sheetId, id, col, header]
+    );
+    const { rows: [colStyle] } = await pool.query(
+      'SELECT lower(style->>\'background\') AS fill, lower(style->>\'color\') AS text FROM column_styles WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = $3',
+      [id, sheetId, col]
+    );
+    if (colStyle) shades.unshift(colStyle); // a whole-column colour
+    const uniq = (key) => [...new Set(shades.map((x) => x[key]).filter((c) => c && /^#[0-9a-f]{3,8}$/.test(c)))].slice(0, 40);
+    res.json({ values: rows.slice(0, MAX_FILTER_VALUES), truncated: rows.length > MAX_FILTER_VALUES, fills: uniq('fill'), texts: uniq('text') });
+  } catch (err) {
+    console.error('Filter values error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Body: { filter: null (off) | { cols } }. Anyone who can edit the tab.
+router.put('/:id/sheets/:sheetId/filter', canView, requireSheetEdit, sheetParam, async (req, res) => {
+  const filter = cleanFilter(req.body ? req.body.filter : undefined);
+  if (filter === undefined) return res.status(400).json({ error: 'That filter could not be read.' });
+  try {
+    await pool.query(
+      `INSERT INTO sheet_config (sheet_id, spreadsheet_id, config, updated_by, updated_at)
+       VALUES ($1, $2, $3::jsonb, $4, NOW())
+       ON CONFLICT (sheet_id) DO UPDATE
+         SET config = sheet_config.config || EXCLUDED.config, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+      [req.params.sheetId, req.params.id, JSON.stringify({ filter }), req.user.id]
+    );
+    await logActivity(req.params.id, req.user.id, 'filter', filter ? 'Changed the filter' : 'Turned off the filter');
+    res.json({ filter });
+    broadcastToSheet(req, req.params.sheetId, 'filter-changed', { sheetId: Number(req.params.sheetId) });
+  } catch (err) {
+    console.error('Save filter error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });
@@ -307,7 +574,7 @@ router.post('/:id/sheets/:sheetId/versions/restore', adminOnly, canManage, sheet
   const changes = await changesSince(client, req.params.id, req.params.sheetId, at);
   if (!changes.length) return { body: { restored: 0 } };
   const list = changes.map((c) => ({ row: c.row, col: c.col, value: c.then, formula: null })); // rows are rids
-  await upsertCells(client, req.params.id, req.params.sheetId, list, req.user.id, { skipBlank: false, history: true });
+  await upsertCells(client, req.params.id, req.params.sheetId, list, req.user.id, { skipBlank: false, history: true, source: 'restore' });
   await touchSpreadsheet(req.params.id, client);
   await logActivity(req.params.id, req.user.id, 'restore', `Restored the version from ${at.toISOString()} (${list.length} cells)`, client);
   const shown = await toPositions(req.params.sheetId, list); // others get positions
@@ -328,7 +595,7 @@ router.get('/:id/sheets/:sheetId/cell-history', adminOnly, canView, sheetParam, 
     const [rid] = await rowOrder.ridsForRead(req.params.sheetId, [row]);
     if (rid === null) return res.json([]);
     const { rows } = await pool.query(
-      `SELECT h.id, h.old_value, h.new_value, h.note, h.created_at, u.username, u.full_name
+      `SELECT h.id, h.old_value, h.new_value, h.note, h.source, h.created_at, u.username, u.full_name
        FROM cell_history h
        LEFT JOIN users u ON u.id = h.user_id
        WHERE h.sheet_id = $1 AND h.row_index = $2 AND h.col_index = $3 AND h.spreadsheet_id = $4
@@ -471,6 +738,9 @@ router.post('/:id/sheets/:sheetId/export', canView, sheetParam, async (req, res)
   }
 });
 
+// How a browser says an edit was made (body.source); anything else is saved as null.
+const EDIT_SOURCES = new Set(['typed', 'cleared', 'paste', 'cut', 'fill', 'undo', 'redo', 'dropdown', 'date', 'time', 'softphone']);
+
 // The single save path for cell edits (typing, paste, fill, replace).
 router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('Update cells', async (req, client) => {
   const { cells } = req.body;
@@ -529,7 +799,8 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
   if (list.length) {
     // Positions -> row ids (typing below the last row adds rows); others still get positions.
     const rids = await rowOrder.ridsForWrite(client, req.params.sheetId, list.map((c) => Number(c.row)));
-    await upsertCells(client, req.params.id, req.params.sheetId, list.map((c, i) => ({ ...c, row: rids[i] })), req.user.id, { skipBlank: false, history: true });
+    const source = EDIT_SOURCES.has(req.body.source) ? req.body.source : null;
+    await upsertCells(client, req.params.id, req.params.sheetId, list.map((c, i) => ({ ...c, row: rids[i] })), req.user.id, { skipBlank: false, history: true, source });
     await touchSpreadsheet(req.params.id, client);
   }
 
@@ -554,7 +825,7 @@ router.put('/:id/sheets/:sheetId/cells', canView, sheetParam, withTransaction('U
 // order (lib/rowOrder.js): instant at any size, no cell moves. Columns still
 // shift cells, formatting, comments and sizes, so they keep a size limit.
 const MAX_SHIFT_CELLS = 50000; // ~a few seconds of renumbering (columns)
-router.post('/:id/sheets/:sheetId/structure', canView, sheetParam, withTransaction('Structure change', async (req, client) => {
+router.post('/:id/sheets/:sheetId/structure', canView, requireSheetEdit, sheetParam, withTransaction('Structure change', async (req, client) => {
   const { axis } = req.body;
   // Admins and owners change any structure; agents with Insert & delete rows, rows only.
   if (!canManageAccess(req.spreadsheetAccess)) {
@@ -635,7 +906,7 @@ router.get('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) 
   }
 });
 
-router.put('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) => {
+router.put('/:id/sheets/:sheetId/styles', canView, requireSheetEdit, sheetParam, async (req, res) => {
   try {
     const styles = Array.isArray(req.body.styles) ? uniqueCells(req.body.styles) : [];
     if (styles.length === 0) return res.status(400).json({ error: 'styles array is required.' });
@@ -674,7 +945,7 @@ router.put('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) 
 });
 
 // Clear formatting from cells.
-router.delete('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, res) => {
+router.delete('/:id/sheets/:sheetId/styles', canView, requireSheetEdit, sheetParam, async (req, res) => {
   try {
     const cells = Array.isArray(req.body.cells) ? uniqueCells(req.body.cells) : [];
     if (cells.length === 0) return res.status(400).json({ error: 'cells array is required.' });
@@ -700,7 +971,7 @@ router.delete('/:id/sheets/:sheetId/styles', canView, sheetParam, async (req, re
 
 // Set/clear the "done" highlight with a user-picked color. Only touches the
 // highlight fields so bold/italic/colors on the same cell are kept.
-router.put('/:id/sheets/:sheetId/highlight', canView, sheetParam, async (req, res) => {
+router.put('/:id/sheets/:sheetId/highlight', canView, requireSheetEdit, sheetParam, async (req, res) => {
   try {
     const { highlighted, color } = req.body;
     const cells = Array.isArray(req.body.cells) ? uniqueCells(req.body.cells) : [];
@@ -780,7 +1051,7 @@ router.get('/:id/sheets/:sheetId/column-styles', canView, sheetParam, async (req
 // Body: { cols: [0, 3], patch }. Sets the columns' format and applies the same
 // change to cells there that have their own format, like Google Sheets. The
 // header row is left as it is. Any size of tab: one statement per step.
-router.put('/:id/sheets/:sheetId/column-styles', canView, sheetParam, withTransaction('Column format', async (req, client) => {
+router.put('/:id/sheets/:sheetId/column-styles', canView, requireSheetEdit, sheetParam, withTransaction('Column format', async (req, client) => {
   const cols = cleanCols(req.body.cols);
   const patch = cleanPatch(req.body.patch);
   if (!cols.length || !Object.keys(patch).length) return { status: 400, body: { error: 'cols and a format change are required.' } };
@@ -823,7 +1094,7 @@ router.put('/:id/sheets/:sheetId/column-styles', canView, sheetParam, withTransa
 }));
 
 // Clear formatting of whole columns (their own and their cells'), header row kept.
-router.delete('/:id/sheets/:sheetId/column-styles', canView, sheetParam, withTransaction('Clear column format', async (req, client) => {
+router.delete('/:id/sheets/:sheetId/column-styles', canView, requireSheetEdit, sheetParam, withTransaction('Clear column format', async (req, client) => {
   const cols = cleanCols(req.body.cols);
   if (!cols.length) return { status: 400, body: { error: 'cols is required.' } };
   await client.query('DELETE FROM column_styles WHERE spreadsheet_id = $1 AND sheet_id = $2 AND col_index = ANY($3::int[])', [req.params.id, req.params.sheetId, cols]);

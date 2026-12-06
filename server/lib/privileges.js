@@ -13,7 +13,7 @@ const DENIED = {
   manage_campaigns: 'You don’t have the privilege to manage campaigns.',
   manage_sheets: 'You don’t have the privilege to upload, delete or move spreadsheets.',
   view_reports: 'You don’t have the privilege to see reports and activity.',
-  edit_cells: 'You don’t have the privilege to edit cells; only the softphone can fill this row.',
+  edit_cells: 'View only: you can look at this sheet and make calls, but not change it.',
   export: 'You don’t have the privilege to download sheets.',
   insert_delete_rows: 'You don’t have the privilege to insert or delete rows.',
 };
@@ -48,4 +48,15 @@ function requirePrivilege(key) {
   return (req, res, next) => (can(req.user, key) ? next() : res.status(403).json({ error: DENIED[key] }));
 }
 
-module.exports = { DEFAULTS, DENIED, can, effective, cleanPrivileges, requirePrivilege };
+/**
+ * Route guard for sheet changes other than typing (formatting, merges, rows,
+ * layout, comments). View-only agents (Edit cells off) are refused; the
+ * softphone still saves call results through the cells route. Runs after
+ * requireSpreadsheetAccess, which sets req.spreadsheetAccess.
+ */
+function requireSheetEdit(req, res, next) {
+  if (req.spreadsheetAccess === 'agent' && !can(req.user, 'edit_cells')) return res.status(403).json({ error: DENIED.edit_cells });
+  next();
+}
+
+module.exports = { DEFAULTS, DENIED, can, effective, cleanPrivileges, requirePrivilege, requireSheetEdit };

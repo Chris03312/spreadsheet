@@ -4,7 +4,7 @@
 // Node environment: exceljs needs real Buffers/streams, which jsdom lacks.
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
-import { parseWorkbooksForImport } from './xlsxParse';
+import { parseWorkbooksForImport, withoutBigTabs } from './xlsxParse';
 
 const book = (sheets) => {
   const wb = XLSX.utils.book_new();
@@ -86,4 +86,30 @@ test('keeps merged cells, fonts and borders', async () => {
   expect(at(0, 0)).toMatchObject({ bold: true, extra: { ff: 'Times New Roman' } });
   expect(at(2, 0).extra.bd).toEqual({ t: [1, '#FF0000', 0], b: [3, '#000000', 0], l: [1, '#000000', 1] });
   expect(at(2, 1)).toBeUndefined();
+});
+
+test('keeps cells and merges where Excel has them (a title in B3 stays in B3)', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('T');
+  ws.getCell('B3').value = 'TEMPLATE';
+  ws.mergeCells('B3:L3');
+  ws.getCell('B3').font = { bold: true };
+  const sheet = JSON.parse((await parseWorkbooksForImport([{ buf: await wb.xlsx.writeBuffer(), fileName: 't.xlsx' }])).bodyString).sheets[0];
+  expect(valueAt(sheet, 2, 1)).toBe('TEMPLATE');
+  expect(sheet.merges).toEqual([{ r: 2, c: 1, rs: 1, cs: 11 }]);
+  expect(styleAt(sheet, 2, 1)).toMatchObject({ bold: true });
+});
+
+test('a big tab is blanked out so the small tabs keep their formatting', async () => {
+  const wb = new ExcelJS.Workbook();
+  const data = wb.addWorksheet('Data');
+  for (let r = 1; r <= 2000; r += 1) data.addRow([`name ${r}`, r, 'x'.repeat(20)]);
+  const tpl = wb.addWorksheet('Template');
+  tpl.getCell('B5').value = 'Hello';
+  tpl.getCell('B5').alignment = { wrapText: true, vertical: 'middle' };
+  const out = await withoutBigTabs(await wb.xlsx.writeBuffer(), 10 * 1024);
+  const back = new ExcelJS.Workbook();
+  await back.xlsx.load(out);
+  expect(back.getWorksheet('Data').actualRowCount).toBe(0);
+  expect(back.getWorksheet('Template').getCell('B5').alignment).toMatchObject({ wrapText: true, vertical: 'middle' });
 });

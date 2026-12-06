@@ -11,6 +11,17 @@ const formatDate = (value) => new Date(value).toLocaleString([], {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 
+// Restores/deletes in flight live outside the page, so leaving the Trash and
+// coming back still shows "Deleting…" (the request keeps running meanwhile).
+let pending = {}; // id -> 'restore' | 'delete'
+const gone = new Set(); // ids deleted forever: hidden even if this page was reopened while it ran
+const listeners = new Set();
+const markBusy = (id, action) => {
+  pending = { ...pending };
+  if (action) pending[id] = action; else delete pending[id];
+  listeners.forEach((fn) => fn(pending));
+};
+
 // Spreadsheets moved to the Trash. Agents see their own; admins see every one.
 export default function Trash() {
   const { token } = useAuth();
@@ -18,9 +29,13 @@ export default function Trash() {
   const confirm = useConfirm();
   const [items, setItems] = useState(null);
   const [error, setError] = useState('');
-  // { id, action } of the request in flight, so only the clicked button spins.
-  const [busy, setBusy] = useState(null);
-  const busyId = busy && busy.id;
+  // Every request in flight, so several rows can be deleted at once and each keeps its own spinner.
+  const [busy, setBusy] = useState(pending);
+  useEffect(() => {
+    listeners.add(setBusy);
+    setBusy(pending);
+    return () => listeners.delete(setBusy);
+  }, []);
 
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }), [token]);
 
@@ -44,7 +59,7 @@ export default function Trash() {
       confirmLabel: 'Restore',
     });
     if (!ok) return;
-    setBusy({ id: sheet.id, action: 'restore' });
+    markBusy(sheet.id, 'restore');
     setError('');
     try {
       const res = await fetch(`/api/spreadsheets/${sheet.id}/restore`, { method: 'POST', headers });
@@ -54,7 +69,7 @@ export default function Trash() {
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(null);
+      markBusy(sheet.id, null);
     }
   };
 
@@ -66,19 +81,22 @@ export default function Trash() {
       danger: true,
     });
     if (!ok) return;
-    setBusy({ id: sheet.id, action: 'delete' });
+    markBusy(sheet.id, 'delete');
     setError('');
     try {
       const res = await fetch(`/api/spreadsheets/${sheet.id}/permanent`, { method: 'DELETE', headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not delete that spreadsheet.');
+      gone.add(sheet.id);
       setItems((prev) => (prev || []).filter((s) => s.id !== sheet.id));
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(null);
+      markBusy(sheet.id, null);
     }
   };
+
+  const shown = items && items.filter((s) => !gone.has(s.id));
 
   const owner = (sheet) => sheet.creator_full_name || sheet.creator_name || 'Unknown';
 
@@ -108,9 +126,9 @@ export default function Trash() {
 
         {error && <div className="error-msg">{error}</div>}
 
-        {items === null ? (
+        {shown === null ? (
           <p className="admin-empty"><Loader2 size={15} className="spin" /> Loading…</p>
-        ) : items.length === 0 ? (
+        ) : shown.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon"><Trash2 size={36} strokeWidth={1.2} /></div>
             <h3>Trash is empty</h3>
@@ -123,7 +141,7 @@ export default function Trash() {
                 <tr><th>Name</th><th>Created by</th><th>Moved to Trash</th><th aria-label="Actions" /></tr>
               </thead>
               <tbody>
-                {items.map((sheet) => (
+                {shown.map((sheet) => (
                   <tr key={sheet.id}>
                     <td><strong>{sheet.name}</strong></td>
                     <td className="muted">{owner(sheet)}</td>
@@ -133,19 +151,19 @@ export default function Trash() {
                         <button
                           className="btn btn-sm btn-primary"
                           onClick={() => restore(sheet)}
-                          disabled={busyId === sheet.id}
+                          disabled={!!busy[sheet.id]}
                         >
-                          {busyId === sheet.id && busy.action === 'restore'
+                          {busy[sheet.id] === 'restore'
                             ? <Loader2 size={13} className="spin" />
                             : <RotateCcw size={13} />} Restore
                         </button>
                         <button
                           className="btn btn-sm btn-danger"
                           onClick={() => deleteForever(sheet)}
-                          disabled={busyId === sheet.id}
+                          disabled={!!busy[sheet.id]}
                           title="Delete permanently"
                         >
-                          {busyId === sheet.id && busy.action === 'delete'
+                          {busy[sheet.id] === 'delete'
                             ? <><Loader2 size={13} className="spin" /> Deleting…</>
                             : <><Trash2 size={13} /> Delete</>}
                         </button>

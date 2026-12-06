@@ -76,7 +76,7 @@ async function renameInCells(client, campaignId, header, renames, userId) {
     );
     if (!hits.length) continue;
     const cells = hits.map((h) => ({ row: h.row_index, col: h.col_index, value: toOf.get(h.value) }));
-    await upsertCells(client, sh.spreadsheet_id, sh.id, cells, userId, { history: true });
+    await upsertCells(client, sh.spreadsheet_id, sh.id, cells, userId, { history: true, source: 'dropdown rename' });
     changed.push({ sheetId: sh.id, cells: cells.map((c) => ({ row: order.pos.get(c.row), col: c.col, value: c.value })).filter((c) => c.row !== undefined) });
   }
   return changed;

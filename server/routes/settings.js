@@ -5,8 +5,9 @@ const { requireRole, requireSystemAdmin } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
-const FIELDS = ['phone', 'dialingTime', 'ringTime', 'pickupTime', 'talkStartTime', 'endTime', 'dialingRounds', 'outcome', 'timeShortcut', 'wrapUp'];
+const FIELDS = ['phone', 'dialingTime', 'ringTime', 'pickupTime', 'talkStartTime', 'endTime', 'dialingRounds', 'outcome', 'timeShortcut', 'wrapUp', 'wrapUpRequired'];
 // wrapUp: the end-of-call form, exact column names in the order they are asked.
+// wrapUpRequired: those of them the agent must fill before saving.
 const DEFAULT_WRAP_UP = ['call result', 'call disposition', 'action', 'viber remarks', 'party', 'remarks', 'ptp date', 'ptp amount'];
 // Columns added after a mapping may already have been saved: used until the admin saves them.
 const DEFAULT_NEW = {
@@ -36,9 +37,10 @@ router.put('/call-columns', requireRole('admin'), requireSystemAdmin, async (req
       // as lowercase fragments.
       const norm = (v) => String(v).replace(/[\s\u00a0]+/g, ' ').trim();
       clean[f] = [...new Set(list
-        .map((v) => (f === 'wrapUp' ? norm(v) : norm(v).toLowerCase()))
+        .map((v) => (f === 'wrapUp' || f === 'wrapUpRequired' ? norm(v) : norm(v).toLowerCase()))
         .filter(Boolean))];
     }
+    clean.wrapUpRequired = clean.wrapUpRequired.filter((n) => clean.wrapUp.includes(n));
     res.json(await setSetting('call_columns', clean));
   } catch (err) {
     console.error('Save call columns error:', err);

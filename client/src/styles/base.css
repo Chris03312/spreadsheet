@@ -690,26 +690,62 @@ button {
   pointer-events: none; /* only the cards themselves catch clicks */
 }
 .bg-tasks > * { pointer-events: auto; }
-.bg-tasks .bg-task { width: 100%; }
 
-.bg-tasks-hide,
-.bg-tasks-pill {
-  display: inline-flex;
+/* One card for every task: a header that minimizes/opens it, and a list
+   that shows 4 tasks and scrolls past that. */
+.bg-tasks-card {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.bg-tasks-head {
+  display: flex;
   align-items: center;
-  gap: 5.5px;
-  padding: 3.5px 9px;
-  font-size: 10px;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 11px;
+  font: inherit;
+  font-size: 11px;
   font-weight: 600;
+  color: var(--text);
+  background: var(--surface-soft, #f8f9fa);
+  border: none;
+  cursor: pointer;
+  text-align: left;
+}
+.bg-tasks-card:not(.collapsed) .bg-tasks-head { border-bottom: 1px solid var(--border); }
+.bg-tasks-head > svg:first-child { color: var(--accent); flex-shrink: 0; }
+.bg-tasks-head:hover { background: var(--border); }
+.bg-tasks-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-tasks-count {
+  min-width: 18px;
+  padding: 0 5px;
+  font-size: 9.5px;
+  line-height: 16px;
+  text-align: center;
   color: var(--text-muted);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 89px;
-  box-shadow: var(--shadow-lg);
-  cursor: pointer;
 }
-.bg-tasks-pill { color: var(--accent); }
-.bg-tasks-hide:hover,
-.bg-tasks-pill:hover { color: var(--text); }
+.bg-tasks-list {
+  max-height: 268px; /* about 4 tasks; more scroll */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.bg-tasks-list .bg-task {
+  border: none;
+  border-left: 2.5px solid var(--accent);
+  border-radius: 0;
+  box-shadow: none;
+}
+.bg-tasks-list .bg-task + .bg-task { border-top: 1px solid var(--border); }
+.bg-tasks-list .bg-task.done { border-left-color: var(--success); }
+.bg-tasks-list .bg-task.failed { border-left-color: var(--danger); }
 
 .bg-task {
   display: flex;

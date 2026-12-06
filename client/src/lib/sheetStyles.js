@@ -25,6 +25,15 @@ export const NUMBER_FORMATS = [
   { label: 'Plain text', fa: '@' },
 ];
 
+/** A number format with one decimal place more (delta 1) or fewer (-1), as the toolbar's
+ * .0 / .00 buttons do. Formats without digits (dates, text) come back unchanged. */
+export function stepDecimals(fa, delta) {
+  const m = (!fa || fa === 'General' ? '0' : fa).match(/^(.*?0)(\.0+)?([^0]*)$/);
+  if (!m || fa === '@') return fa;
+  const n = Math.max(0, Math.min(10, (m[2] ? m[2].length - 1 : 0) + delta));
+  return m[1] + (n ? `.${'0'.repeat(n)}` : '') + m[3];
+}
+
 /** The text a cell shows: the value with its number format applied (numbers only). */
 export function displayValue(value, style) {
   const fa = style && style.extra && style.extra.ct && style.extra.ct.fa;

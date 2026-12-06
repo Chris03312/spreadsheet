@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 
-// Right-click menu for the new grid. items: [{ label, onClick, danger?, disabled? } | 'sep'].
+// Right-click menu for the new grid. items: [{ label, onClick, danger?, disabled?, check? } | 'sep'].
+// check (true/false) gives the item a ✓ column, like Google Sheets' list of sheets.
 // Closes on outside click, Escape, scroll or after a choice.
-export default function GridContextMenu({ x, y, items, onClose }) {
+export default function GridContextMenu({ x, y, items, onClose, className = '' }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -27,7 +28,7 @@ export default function GridContextMenu({ x, y, items, onClose }) {
   const top = Math.min(y, window.innerHeight - 40 - items.length * 30);
 
   return (
-    <div ref={ref} className="grid-context-menu" role="menu" style={{ left, top }}>
+    <div ref={ref} className={`grid-context-menu ${className}`} role="menu" style={{ left, top }}>
       {items.map((item, i) => (item === 'sep'
         ? <div key={`sep-${i}`} className="grid-context-sep" role="separator" />
         : (
@@ -39,6 +40,7 @@ export default function GridContextMenu({ x, y, items, onClose }) {
             disabled={item.disabled}
             onClick={() => { onClose(); item.onClick(); }}
           >
+            {item.check !== undefined && <span className="grid-context-check" aria-hidden="true">{item.check ? '✓' : ''}</span>}
             {item.label}
           </button>
         )))}

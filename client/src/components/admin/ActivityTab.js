@@ -1,12 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ExternalLink, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ExternalLink, FolderOpen, Loader2, RefreshCw, Search } from 'lucide-react';
 import { cellRef } from '../../lib/format';
+import { usePaged } from './Pager';
 
 const TYPES = [['', 'All'], ['edit', 'Edits'], ['reverted', 'Reverted'], ['sheet', 'Sheet changes']];
 // activity_log actions → tag text.
 const EVENT_TAGS = {
   insert: 'Rows/cols', delete: 'Rows/cols', restore: 'Restore', add_sheet: 'Tab', rename_sheet: 'Tab', delete_sheet: 'Tab',
   format: 'Format', highlight: 'Format', comment: 'Comment', comment_deleted: 'Comment', create: 'Created', duplicate: 'Created',
+};
+// How a cell edit was made (cell_history.source) → tag text. Older edits have none: "Edit".
+export const SOURCE_TAGS = {
+  typed: 'Typed', cleared: 'Cleared', paste: 'Pasted', cut: 'Cut', fill: 'Filled', undo: 'Undo', redo: 'Redo',
+  dropdown: 'Picked', date: 'Date stamp', time: 'Time stamp', softphone: 'Softphone', restore: 'Restore',
+  distribution: 'Distributed', 'dropdown rename': 'List rename',
 };
 // One save of many cells (a paste, a fill) becomes one line: neighbouring
 // edits by the same person, in the same tab, saved at the same moment.
@@ -16,7 +23,7 @@ function groupEdits(rows) {
     const prev = out[out.length - 1];
     const same = prev && r.kind === 'cell' && !r.note && prev.kind === 'cell' && !prev.note
       && prev.username === r.username && prev.spreadsheet_id === r.spreadsheet_id && prev.tab === r.tab
-      && prev.created_at === r.created_at;
+      && prev.created_at === r.created_at && prev.source === r.source;
     if (same) {
       if (!prev.cells) out[out.length - 1] = { ...prev, cells: [prev] };
       out[out.length - 1].cells.push(r);
@@ -34,6 +41,9 @@ const rangeOf = (cells) => {
   return `${cellRef(Math.min(...rows), Math.min(...cols))}–${cellRef(Math.max(...rows), Math.max(...cols))}`;
 };
 
+// Where Open lands: the edited tab and cell (sheet events: just the spreadsheet).
+const spot = (h) => (h.kind === 'cell' && h.sheet_id ? { sheet: h.sheet_id, row: h.row_index, col: h.col_index } : null);
+
 const shown = (v) => (v === null || v === undefined || v === '' ? '(blank)' : String(v).slice(0, 60));
 
 // Every saved cell change across all spreadsheets, newest first, with
@@ -42,6 +52,9 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
   const [userId, setUserId] = useState('');
   const [spreadsheetId, setSpreadsheetId] = useState('');
   const [type, setType] = useState('');
+  const [search, setSearch] = useState('');
+  const [searchText, setSearchText] = useState(''); // the search sent, a moment after typing stops
+  useEffect(() => { const t = setTimeout(() => setSearchText(search.trim()), 350); return () => clearTimeout(t); }, [search]);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(false);
@@ -54,6 +67,7 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
     if (userId) q.set('user_id', userId);
     if (spreadsheetId) q.set('spreadsheet_id', spreadsheetId);
     if (type) q.set('type', type);
+    if (searchText) q.set('q', searchText);
     if (before) q.set('before', before);
     try {
       const res = await fetch(`/api/reports/activity?${q}`, { headers });
@@ -66,7 +80,7 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
     } finally {
       setLoading(false);
     }
-  }, [headers, userId, spreadsheetId, type]);
+  }, [headers, userId, spreadsheetId, type, searchText]);
 
   useEffect(() => { load(); }, [load]);
   // A live edit came in: pull the newest page again (debounced).
@@ -76,6 +90,8 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
     const t = setTimeout(() => load(), 1500);
     return () => clearTimeout(t);
   }, [newest, load]);
+
+  const { pageItems, pager } = usePaged(useMemo(() => groupEdits(rows), [rows]), `${userId}|${spreadsheetId}|${type}|${searchText}`);
 
   return (
     <div className="admin-tab-body">
@@ -90,6 +106,10 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
       </div>
 
       <div className="admin-filters">
+        <div className="admin-search">
+          <Search size={15} />
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search values, tabs, spreadsheets, actions…" aria-label="Search activity" />
+        </div>
         <select value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Person">
           <option value="">Everyone</option>
           {users.map((u) => <option key={u.id} value={u.id}>{u.full_name || u.username}</option>)}
@@ -113,13 +133,13 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
         </div>
       ) : (
         <ol className="activity-feed">
-          {groupEdits(rows).map((h) => (
+          {pageItems.map((h) => (
             <li key={`${h.kind}-${h.id}`} className={h.note ? 'reverted' : ''}>
               <span className="activity-feed-time">
                 {new Date(h.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
               </span>
               <span className={`activity-tag${h.note ? ' reverted' : h.kind === 'event' ? ' event' : ''}`}>
-                {h.kind === 'event' ? EVENT_TAGS[h.action] || 'Sheet' : h.note ? 'Reverted' : 'Edit'}
+                {h.kind === 'event' ? EVENT_TAGS[h.action] || 'Sheet' : h.note ? 'Reverted' : SOURCE_TAGS[h.source] || 'Edit'}
               </span>
               <span className="activity-feed-text">
                 <strong>{h.full_name || h.username || 'Unknown'}</strong>{' '}
@@ -141,13 +161,14 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
                       : <>changed {cellRef(h.row_index, h.col_index)}: {shown(h.old_value)} → <b>{shown(h.new_value)}</b></>}
                 <span className="muted"> · {h.spreadsheet}{h.tab ? ` › ${h.tab}` : ''}</span>
               </span>
-              <button className="btn btn-sm btn-secondary" onClick={(e) => onOpen(h.spreadsheet_id, e)} onAuxClick={(e) => { if (e.button === 1) onOpen(h.spreadsheet_id, e); }} title="Open this spreadsheet (Ctrl+click: new tab)">
+              <button className="btn btn-sm btn-secondary" onClick={(e) => onOpen(h.spreadsheet_id, e, spot(h))} onAuxClick={(e) => { if (e.button === 1) onOpen(h.spreadsheet_id, e, spot(h)); }} title="Open this spreadsheet (Ctrl+click: new tab)">
                 Open <ExternalLink size={12} />
               </button>
             </li>
           ))}
         </ol>
       )}
+      {pager}
       {loading && <div className="goip-status-loading"><Loader2 size={16} className="spin" /> Loading…</div>}
       {more && !loading && (
         <button className="btn btn-secondary" onClick={() => load(rows[rows.length - 1].created_at)}>Show older</button>

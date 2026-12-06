@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { SoftphoneDock } from '../components/SoftphoneHost';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import UploadModal from '../components/dashboard/UploadModal';
 import { startServerJob, onTaskDone } from '../lib/backgroundTasks';
 import { useConfirm, usePrompt } from '../components/ConfirmDialog';
-import { Upload, Plus, Trash2, Copy, Settings, FolderOpen, Search, Loader2, Pencil } from 'lucide-react';
+import { Upload, Plus, Trash2, Settings, FolderOpen, Search, Loader2, MoreVertical } from 'lucide-react';
+import GridContextMenu from '../components/sheet/GridContextMenu';
 
 function EmptyState({ title, text }) {
   return (
@@ -36,11 +37,20 @@ export default function Dashboard() {
   });
   const [loading, setLoading] = useState(spreadsheets.length === 0);
   const [modal, setModal] = useState(null); // 'upload'
+  const [actionMenu, setActionMenu] = useState(null); // { x, y, items } of a file's ⋮ menu
   const [creating, setCreating] = useState(false);
   const confirm = useConfirm();
   const prompt = usePrompt();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  // Sent here because the spreadsheet you had open was moved to the Trash.
+  const location = useLocation();
+  const notice = location.state && location.state.notice;
+  useEffect(() => {
+    if (!notice) return;
+    setError(notice);
+    window.history.replaceState({}, ''); // a reload shouldn't show it again
+  }, [notice]);
   const [activeTab, setActiveTab] = useState('campaign'); // admin: a campaign name or 'own'
   const [search, setSearch] = useState('');
 
@@ -111,7 +121,7 @@ export default function Dashboard() {
     if (res && res.ok) {
       setSpreadsheets((prev) => prev.filter((s) => s.id !== id));
       setSuccess(`Moved “${sheet ? sheet.name : 'spreadsheet'}” to Trash.`);
-    } else setError('Delete failed.');
+    } else setError('Could not move it to Trash.');
   };
 
   // Agents rename their own files; admins any (the server checks too).
@@ -159,21 +169,32 @@ export default function Dashboard() {
   const owner = (sheet) => (sheet.created_by === user.id ? 'you' : sheet.creator_full_name || sheet.creator_name || 'Unknown');
   const campaignOf = (s) => s.campaign_name || 'No campaign';
 
+  // One ⋮ button per file; its actions sit in a menu so nothing happens on a single stray click.
+  const noBubble = { stopPropagation() {} }; // the menu is outside the row, nothing to stop
   const actions = (sheet) => (
     <div className="file-actions">
-      {(isAdmin || sheet.created_by === user.id) && (
-        <button className="btn btn-sm btn-secondary" onClick={(e) => renameSpreadsheet(e, sheet)} title="Rename" aria-label={`Rename ${sheet.name}`}>
-          <Pencil size={13} />
-        </button>
-      )}
-      <button className="btn btn-sm btn-secondary" onClick={(e) => duplicateSpreadsheet(e, sheet.id)} title="Duplicate with all tabs and data" aria-label={`Duplicate ${sheet.name}`}>
-        <Copy size={13} />
+      <button
+        className="btn btn-sm btn-secondary"
+        title="Actions"
+        aria-label={`Actions for ${sheet.name}`}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          const r = e.currentTarget.getBoundingClientRect();
+          setActionMenu({
+            x: r.right - 200,
+            y: r.bottom + 4,
+            items: [
+              { label: 'Rename', onClick: () => renameSpreadsheet(noBubble, sheet) },
+              { label: 'Duplicate', onClick: () => duplicateSpreadsheet(noBubble, sheet.id) },
+              'sep',
+              { label: 'Move to trash', onClick: () => deleteSpreadsheet(noBubble, sheet.id), danger: true },
+            ],
+          });
+        }}
+      >
+        <MoreVertical size={14} />
       </button>
-      {(isAdmin || sheet.created_by === user.id) && (
-        <button className="btn btn-sm btn-danger" onClick={(e) => deleteSpreadsheet(e, sheet.id)} title="Delete" aria-label={`Delete ${sheet.name}`}>
-          <Trash2 size={13} />
-        </button>
-      )}
     </div>
   );
 
@@ -253,6 +274,7 @@ export default function Dashboard() {
 
   return (
     <div>
+      {actionMenu && <GridContextMenu x={actionMenu.x} y={actionMenu.y} items={actionMenu.items} onClose={() => setActionMenu(null)} />}
       <nav className="navbar">
         <div className="navbar-brand">
           <span className="logo-mark"><Logo size={22} /></span>

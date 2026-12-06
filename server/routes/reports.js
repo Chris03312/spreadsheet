@@ -139,27 +139,31 @@ router.put('/extract/presets', async (req, res) => {
 // Activity across all spreadsheets, newest first: cell changes (cell_history)
 // plus sheet events (activity_log: rows/columns inserted or deleted, tabs added,
 // renamed or deleted, versions restored, formatting, comments, create/duplicate).
-// GET ?user_id=&spreadsheet_id=&type=edit|reverted|sheet&before=<ISO time> → up to 100.
+// GET ?user_id=&spreadsheet_id=&type=edit|reverted|sheet&q=<text>&before=<ISO time> → up to 100.
+// q: matches the values, the detail, the tab or spreadsheet name, or the person.
 const ACTIVITY_PAGE = 100;
 router.get('/activity', async (req, res) => {
   const type = String(req.query.type || '');
   const userId = Number(req.query.user_id) || null;
   const spreadsheetId = Number(req.query.spreadsheet_id) || null;
   const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before) : null;
-  // Same filters for both sources: $1 user, $2 spreadsheet, $3 before.
+  const q = String(req.query.q || '').trim().slice(0, 200);
+  // Same filters for both sources: $1 user, $2 spreadsheet, $3 before, $4 search text (ILIKE pattern).
   const common = (a) => `($1::int IS NULL OR ${a}.user_id = $1) AND ($2::int IS NULL OR ${a}.spreadsheet_id = $2)
                          AND ($3::timestamp IS NULL OR ${a}.created_at < $3)`;
-  const params = [userId, spreadsheetId, before];
+  const like = (...cols) => `($4::text IS NULL OR ${cols.map((c) => `${c} ILIKE $4`).join(' OR ')})`;
+  const escaped = q.replace(/[\\%_]/g, (m) => `\\${m}`); // % and _ typed are literal, not wildcards
+  const params = [userId, spreadsheetId, before, q ? `%${escaped}%` : null];
   try {
     const [cells, events] = await Promise.all([
       type === 'sheet' ? { rows: [] } : pool.query(
-        `SELECT 'cell' AS kind, h.id, h.spreadsheet_id, h.sheet_id, h.row_index, h.col_index, h.old_value, h.new_value, h.note, h.created_at,
+        `SELECT 'cell' AS kind, h.id, h.spreadsheet_id, h.sheet_id, h.row_index, h.col_index, h.old_value, h.new_value, h.note, h.source, h.created_at,
                 sp.name AS spreadsheet, sh.name AS tab, u.username, u.full_name
          FROM cell_history h
          JOIN spreadsheets sp ON sp.id = h.spreadsheet_id
          LEFT JOIN sheets sh ON sh.id = h.sheet_id
          LEFT JOIN users u ON u.id = h.user_id
-         WHERE ${common('h')}
+         WHERE ${common('h')} AND ${like('h.old_value', 'h.new_value', 'h.source', 'sh.name', 'sp.name', 'u.username', 'u.full_name')}
            ${type === 'reverted' ? 'AND h.note IS NOT NULL' : type === 'edit' ? 'AND h.note IS NULL' : ''}
          ORDER BY h.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
         params
@@ -170,7 +174,7 @@ router.get('/activity', async (req, res) => {
          FROM activity_log a
          JOIN spreadsheets sp ON sp.id = a.spreadsheet_id
          LEFT JOIN users u ON u.id = a.user_id
-         WHERE ${common('a')} AND a.action <> ''
+         WHERE ${common('a')} AND a.action <> '' AND ${like('a.detail', 'a.action', 'sp.name', 'u.username', 'u.full_name')}
          ORDER BY a.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
         params
       ),

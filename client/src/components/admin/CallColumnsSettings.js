@@ -30,6 +30,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
   const [section, setSection] = useState('columns');
   const [form, setForm] = useState(null); // column key -> comma text
   const [wrapUp, setWrapUp] = useState([]); // end-of-call form: exact column names, in order
+  const [required, setRequired] = useState([]); // names in wrapUp the agent must fill
   const [newField, setNewField] = useState('');
   const [drag, setDrag] = useState(null); // index being dragged
   const [dragOver, setDragOver] = useState(null);
@@ -43,6 +44,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
       .then((data) => {
         setForm(Object.fromEntries(COLUMN_KEYS.map((k) => [k, toText(data[k])])));
         setWrapUp(Array.isArray(data.wrapUp) ? data.wrapUp : []);
+        setRequired(Array.isArray(data.wrapUpRequired) ? data.wrapUpRequired : null); // null: never saved, filled below
       })
       .catch(() => setMsg({ type: 'error', text: 'Failed to load the call settings.' }));
     fetch('/api/settings/call-rules', { headers })
@@ -54,7 +56,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
   const save = async () => {
     setMsg(null);
     setSaving(true);
-    const body = { ...Object.fromEntries(COLUMN_KEYS.map((k) => [k, toList(form[k])])), wrapUp };
+    const body = { ...Object.fromEntries(COLUMN_KEYS.map((k) => [k, toList(form[k])])), wrapUp, wrapUpRequired: requiredNow.filter((n) => wrapUp.includes(n)) };
     try {
       const [cols, rules] = await Promise.all([
         fetch('/api/settings/call-columns', { method: 'PUT', headers, body: JSON.stringify(body) }),
@@ -99,6 +101,8 @@ export default function CallColumnsSettings({ headers, readOnly }) {
   const isAuto = (n) => outcomeWords.some((w) => n.toLowerCase().includes(w));
   const byDispo = wrapUp.findIndex((n) => !isAuto(n) && /disposition/i.test(n));
   const resultIndex = byDispo >= 0 ? byDispo : wrapUp.findIndex((n) => !isAuto(n) && /result/i.test(n));
+  // Never saved: the call result field starts ticked, as the softphone treats it.
+  const requiredNow = required || (resultIndex >= 0 ? [wrapUp[resultIndex]] : []);
 
   return (
     <>
@@ -191,7 +195,16 @@ export default function CallColumnsSettings({ headers, readOnly }) {
                     <GripVertical size={14} className="dropdown-option-grip" aria-hidden="true" />
                     <span className="wrapup-num">{i + 1}</span>
                     <span className="wrapup-name">{name}</span>
-                    <span className="wrapup-kind">{isAuto(name) ? 'Set automatically' : i === resultIndex ? 'Required' : fieldKind(name)}</span>
+                    <span className="wrapup-kind">{isAuto(name) ? 'Set automatically' : i === resultIndex ? 'Call result' : fieldKind(name)}</span>
+                    {!isAuto(name) && (
+                      <label className="wrapup-required" title="The agent must fill this before saving">
+                        <input
+                          type="checkbox"
+                          checked={requiredNow.includes(name)}
+                          onChange={(e) => setRequired(e.target.checked ? [...requiredNow, name] : requiredNow.filter((n) => n !== name))}
+                        /> Required
+                      </label>
+                    )}
                     <button type="button" className="wrapup-btn" onClick={() => move(i, i - 1)} disabled={i === 0} aria-label={`Move ${name} up`}><ArrowUp size={13} /></button>
                     <button type="button" className="wrapup-btn" onClick={() => move(i, i + 1)} disabled={i === wrapUp.length - 1} aria-label={`Move ${name} down`}><ArrowDown size={13} /></button>
                     <button type="button" className="wrapup-btn" onClick={() => setWrapUp((list) => list.filter((n) => n !== name))} aria-label={`Remove ${name}`}><X size={13} /></button>
@@ -202,7 +215,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
                 <input type="text" value={newField} onChange={(e) => setNewField(e.target.value)} placeholder="Column name, exactly as in the sheet" aria-label="Add a column to the form" maxLength={100} />
                 <button type="submit" className="btn btn-sm btn-secondary" disabled={!newField.trim()}><Plus size={14} /> Add column</button>
               </form>
-              <p className="admin-cell-muted">A column with a list in Admin → Dropdowns becomes a pick-list; “date” columns get a date picker, “amount” columns a number field. Remember to Save.</p>
+              <p className="admin-cell-muted">A column with a list in Admin → Dropdowns becomes a pick-list; “date” columns get a date picker, “amount” columns a number field. Tick Required for fields agents must fill before they can save. Remember to Save.</p>
             </section>
           )}
 

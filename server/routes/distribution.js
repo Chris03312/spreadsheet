@@ -215,7 +215,7 @@ router.post('/spreadsheets/:id/distribute', async (req, res) => {
 
     for (const p of plans) {
       invalidateSheet(p.sheet.id);
-      await upsertCells(client, spreadsheetId, p.sheet.id, p.cells, req.user.id, { skipBlank: false, history: true });
+      await upsertCells(client, spreadsheetId, p.sheet.id, p.cells, req.user.id, { skipBlank: false, history: true, source: 'distribution' });
     }
     await touchSpreadsheet(spreadsheetId, client);
     const total = plans.reduce((n, p) => n + p.cells.length, 0);

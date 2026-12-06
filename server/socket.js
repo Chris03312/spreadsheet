@@ -16,7 +16,8 @@ const sheetRooms = new Map();
 function roomUsers(sheetId) {
   const byUser = new Map();
   for (const e of (sheetRooms.get(sheetId) || new Map()).values()) {
-    if (!byUser.has(e.id)) byUser.set(e.id, { id: e.id, username: e.username, full_name: e.full_name, role: e.role });
+    if (!byUser.has(e.id)) byUser.set(e.id, { id: e.id, username: e.username, full_name: e.full_name, role: e.role, cursor: null });
+    if (e.cursor) byUser.get(e.id).cursor = e.cursor; // the cell they have selected (real row)
   }
   return [...byUser.values()];
 }
@@ -104,10 +105,12 @@ function createSocketServer(server, allowedOrigins) {
       if (!socket.sheetId) return;
       const row = Number(data.row);
       const col = Number(data.col);
-      if (!Number.isInteger(row) || !Number.isInteger(col)) return;
-      emitToSheet(socket.sheetId, 'cursor-moved', {
-        row, col, username: socket.user.username, userId: socket.user.id,
-      }, { exceptSocketId: socket.id });
+      if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) return;
+      const entry = (sheetRooms.get(socket.sheetId) || new Map()).get(socket.id);
+      if (!entry) return;
+      entry.cursor = { row, col };
+      // Everyone in the tab gets the list with each person's selected cell (Google Sheets-style cursors).
+      emitToSheet(socket.sheetId, 'users-update', roomUsers(socket.sheetId), { exceptSocketId: socket.id });
     });
 
     socket.on('disconnect', () => leaveSheet(socket));

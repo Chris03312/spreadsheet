@@ -12,21 +12,42 @@ export function shownValue(cell) {
   return String(cell.w !== undefined ? cell.w : cell.v);
 }
 
-// Fonts and alignment come from exceljs, which holds the whole workbook in
-// memory, so bigger files keep only fill colours and column widths (from SheetJS).
+// Fonts, alignment and borders come from exceljs, which holds the whole workbook in
+// memory. In a bigger file the big tabs are blanked out of a copy first, so the small
+// tabs (templates) keep everything and the big ones keep fill colours and column widths.
 const FULL_STYLES_MAX_BYTES = 15 * 1024 * 1024;
+const BIG_TAB_XML_BYTES = 2 * 1024 * 1024; // a tab's XML past this is a data tab, too big for exceljs
+const STRIPPED_MAX_BYTES = 64 * 1024 * 1024; // the copy without big tabs (uncompressed: mostly shared strings)
 export const MAX_STYLED_CELLS = 200000; // per tab; past this, formatting is dropped (flagged)
 const EXCEL_DEFAULT_PT = 11;
 const BASE_FONT_PX = 12; // the grid's default size, shown for Excel's default 11pt
 const H_ALIGN = { center: 0, centerContinuous: 0, left: 1, right: 2 };
 const V_ALIGN = { middle: 0, top: 1, bottom: 2 };
 
+// The file with every worksheet whose XML is bigger than `limit` emptied, or null when
+// none is that big. (The shared strings stay: the small tabs' text points into them.)
+export async function withoutBigTabs(buf, limit = BIG_TAB_XML_BYTES) {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(buf);
+  const size = (f) => (f._data && f._data.uncompressedSize) || 0; // shortcut: JSZip internal, stable in 3.x
+  const big = Object.values(zip.files).filter((f) => /^xl\/worksheets\/[^/]+\.xml$/.test(f.name) && size(f) > limit);
+  if (!big.length) return null;
+  const ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+  big.forEach((f) => zip.file(f.name, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet ${ns}><sheetData/></worksheet>`));
+  return zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+}
+
 async function loadFullStyles(buf, fileName) {
-  if (!/\.xlsx$/i.test(fileName) || buf.byteLength > FULL_STYLES_MAX_BYTES) return null;
+  if (!/\.xlsx$/i.test(fileName)) return null;
   try {
+    let src = buf;
+    if (buf.byteLength > FULL_STYLES_MAX_BYTES) {
+      src = await withoutBigTabs(buf);
+      if (!src || src.byteLength > STRIPPED_MAX_BYTES) return null;
+    }
     const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(buf);
+    await wb.xlsx.load(src);
     return wb;
   } catch {
     return null; // formatting is a bonus: the values still import
@@ -143,25 +164,25 @@ export async function parseWorkbooksForImport(files, onProgress) {
       const colWidths = {};
       let merges = [];
       if (ws['!ref']) {
-        // Positions are relative to the sheet's used range, as before (its top-left cell lands in A1).
+        // Cells keep their place (a title in B3 stays in B3), like Google Sheets' import.
         const range = XLSX.utils.decode_range(ws['!ref']);
-        if (range.e.r - range.s.r >= IMPORT_MAX_ROWS || range.e.c - range.s.c >= IMPORT_MAX_COLS) truncated = true;
-        const lastRow = Math.min(range.e.r, range.s.r + IMPORT_MAX_ROWS - 1);
-        const lastCol = Math.min(range.e.c, range.s.c + IMPORT_MAX_COLS - 1);
+        if (range.e.r >= IMPORT_MAX_ROWS || range.e.c >= IMPORT_MAX_COLS) truncated = true;
+        const lastRow = Math.min(range.e.r, IMPORT_MAX_ROWS - 1);
+        const lastCol = Math.min(range.e.c, IMPORT_MAX_COLS - 1);
         for (let r = range.s.r; r <= lastRow; r += 1) {
           for (let c = range.s.c; c <= lastCol; c += 1) {
             const sj = ws[XLSX.utils.encode_cell({ r, c })];
             const value = shownValue(sj);
-            if (value.trim() !== '') cells.push({ row: r - range.s.r, col: c - range.s.c, value });
+            if (value.trim() !== '') cells.push({ row: r, col: c, value });
             const style = importedStyle(sj, exWs ? exWs.findCell(r + 1, c + 1) : null);
             if (!style) continue;
             if (styles.length >= MAX_STYLED_CELLS) { stylesTrimmed = true; continue; }
-            styles.push({ row: r - range.s.r, col: c - range.s.c, ...style });
+            styles.push({ row: r, col: c, ...style });
           }
         }
-        merges = importedMerges(ws, range, lastRow, lastCol);
+        merges = importedMerges(ws, { s: { r: 0, c: 0 } }, lastRow, lastCol);
         (ws['!cols'] || []).forEach((col, c) => {
-          if (col && col.wpx && c >= range.s.c && c <= lastCol) colWidths[c - range.s.c] = Math.max(20, Math.round(col.wpx));
+          if (col && col.wpx && c <= lastCol) colWidths[c] = Math.max(20, Math.round(col.wpx));
         });
       }
       cellCount += cells.length;

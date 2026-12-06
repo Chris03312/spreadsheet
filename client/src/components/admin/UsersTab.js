@@ -11,7 +11,7 @@ const ROLE_OPTIONS = [
 // The switches per role (server: lib/privileges.js).
 const PRIVILEGES = {
   admin: [['manage_users', 'Manage users', 'Add, edit, import and delete agent accounts'], ['manage_campaigns', 'Manage campaigns', 'Create campaigns and assign agents'], ['manage_sheets', 'Upload & delete sheets', 'Upload, delete, restore and move spreadsheets'], ['view_reports', 'Reports & Activity', 'Reports, Activity and Live Floor']],
-  agent: [['edit_cells', 'Edit cells', 'Off: they only view the sheet; the softphone still fills the row'], ['export', 'Export / download', 'Download the sheet as Excel'], ['insert_delete_rows', 'Insert & delete rows', 'Add or remove rows in a sheet']],
+  agent: [['edit_cells', 'Editor', 'Off = View only: they see every sheet and button but can’t type, paste, format, merge, filter, comment or add rows. They can still call; the softphone fills the call results'], ['export', 'Export / download', 'Download the sheet as Excel'], ['insert_delete_rows', 'Insert & delete rows', 'Add or remove rows in a sheet']],
 };
 
 const EMPTY_FORM = { username: '', full_name: '', password: '', role: 'agent', must_change_password: true };
