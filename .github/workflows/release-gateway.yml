@@ -1,0 +1,20 @@
+# Publishes gateway-app-v2/CallGateway.apk on the Releases page:
+#   git tag gateway-v2.2 && git push origin gateway-v2.2
+name: Release Call Gateway
+on:
+  push:
+    tags: ['gateway-v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          grep -q "versionName '${GITHUB_REF_NAME#gateway-v}'" gateway-app-v2/app/build.gradle
+          gh release create "$GITHUB_REF_NAME" gateway-app-v2/CallGateway.apk --verify-tag --latest \
+            --title "Call Gateway ${GITHUB_REF_NAME#gateway-v}" \
+            --notes "Install over the old app; don't uninstall it first. Android 4.4 and newer. Choosing the SIM needs Android 5.1 for SMS and 6.0 for calls."
+        env:
+          GH_TOKEN: ${{ github.token }}
