@@ -12,6 +12,7 @@ const SheetView = lazy(() => import('./pages/SheetView'));
 import BackgroundTasks from './components/BackgroundTasks';
 import { SoftphoneHost } from './components/SoftphoneHost';
 import { ConfirmProvider } from './components/ConfirmDialog';
+import { PageSkeleton } from './components/Skeleton';
 // Order matters: later files (e.g. responsive) override earlier ones.
 import './styles/base.css';
 import './styles/dashboard.css';
@@ -23,13 +24,13 @@ import './styles/calls.css';
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="loading">Loading...</div>;
+  if (loading) return <PageSkeleton />;
   return user ? children : <Navigate to="/login" replace />;
 }
 
 function AdminRoute({ children }) {
   const { user, loading } = useAuth();
-  if (loading) return <div className="loading">Loading...</div>;
+  if (loading) return <PageSkeleton />;
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== 'admin') return <Navigate to="/" replace />;
   return children;
@@ -39,7 +40,7 @@ function AppRoutes() {
   const { user, loading } = useAuth();
   const location = useLocation();
 
-  if (loading) return <div className="loading">Loading...</div>;
+  if (loading) return <PageSkeleton sheet={location.pathname.startsWith('/spreadsheet/')} />;
 
   // When coming from the account menu's "Sign in another account", show the
   // login page even if a session is already active (the new login is added
@@ -54,7 +55,7 @@ function AppRoutes() {
       <Routes>
         <Route path="/login" element={user && !addAccount ? <Navigate to="/" /> : <Login />} />
         <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
-        <Route path="/spreadsheet/:id" element={<PrivateRoute><Suspense fallback={null}><SheetView /></Suspense></PrivateRoute>} />
+        <Route path="/spreadsheet/:id" element={<PrivateRoute><Suspense fallback={<PageSkeleton sheet />}><SheetView /></Suspense></PrivateRoute>} />
         <Route path="/admin" element={<AdminRoute><AdminPanel /></AdminRoute>} />
         <Route path="/trash" element={<PrivateRoute><Trash /></PrivateRoute>} />
       </Routes>

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FileSpreadsheet, FolderOpen, Loader2, MessageSquare, Phone, RefreshCw, Search } from 'lucide-react';
+import { ExternalLink, FileSpreadsheet, FolderOpen, MessageSquare, Phone, RefreshCw, Search } from 'lucide-react';
 import { cellRef } from '../../lib/format';
 import { usePaged } from './Pager';
 import PageTabs from './PageTabs';
+import Skeleton from '../Skeleton';
 
 const TYPES = [['', 'All'], ['sheets', 'Spreadsheets', FileSpreadsheet], ['calls', 'Calls', Phone], ['sms', 'SMS', MessageSquare]];
 const SHEET_KINDS = [['', 'All changes'], ['edit', 'Edits'], ['reverted', 'Reverted'], ['sheet', 'Sheet changes']];
@@ -180,7 +181,7 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
         </ol>
       )}
       {pager}
-      {loading && <div className="goip-status-loading"><Loader2 size={16} className="spin" /> Loading…</div>}
+      {loading && <Skeleton kind="table" rows={rows.length ? 2 : 10} />}
       {more && !loading && (
         <button className="btn btn-secondary" onClick={() => load(rows[rows.length - 1].created_at)}>Show older</button>
       )}

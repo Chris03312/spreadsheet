@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePaged } from './Pager';
 import { Save, Trash2, XCircle, Plus, Copy, GripVertical, ChevronRight, Search, Globe, ListChecks, X, Pencil } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 const clientOf = (name) => String(name || '').trim().split(' ')[0].toUpperCase();
 const sameList = (a = [], b = []) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -20,6 +21,7 @@ export default function DropdownsTab({ headers, readOnly }) {
   const [campaigns, setCampaigns] = useState([]);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState(''); // '' = universal, else campaign id
+  const [loading, setLoading] = useState(true);
   const [columns, setColumns] = useState([]); // this scope's [{ column_header, options }]
   const [saved, setSaved] = useState({}); // header -> options as on the server
   const [inherited, setInherited] = useState([]); // universal columns this campaign doesn't override
@@ -45,6 +47,7 @@ export default function DropdownsTab({ headers, readOnly }) {
         .then((data) => (Array.isArray(data) ? data : []));
     setMsg(null);
     setOpen({});
+    setLoading(true);
     Promise.all([get(scope), scope ? get('') : Promise.resolve([])])
       .then(([own, universal]) => {
         setColumns(own);
@@ -52,7 +55,8 @@ export default function DropdownsTab({ headers, readOnly }) {
         const mine = new Set(own.map((c) => c.column_header.toLowerCase()));
         setInherited(universal.filter((c) => !mine.has(c.column_header.toLowerCase())));
       })
-      .catch(() => setMsg({ type: 'error', text: 'Failed to load dropdowns.' }));
+      .catch(() => setMsg({ type: 'error', text: 'Failed to load dropdowns.' }))
+      .finally(() => setLoading(false));
   }, [headers, scope]);
 
   const scopeName = scope ? (campaigns.find((c) => String(c.id) === String(scope)) || {}).name || 'this campaign' : 'all campaigns';
@@ -272,7 +276,8 @@ export default function DropdownsTab({ headers, readOnly }) {
 
           {msg && <div className={msg.type === 'error' ? 'error-msg' : 'success-msg'}>{msg.text}</div>}
 
-          {columns.length === 0 && <p className="admin-empty">No dropdown fields for {scopeName} yet. Add one with New field.</p>}
+          {loading && columns.length === 0 && <Skeleton kind="table" rows={8} />}
+          {!loading && columns.length === 0 && <p className="admin-empty">No dropdown fields for {scopeName} yet. Add one with New field.</p>}
 
           {pageColumns.map((col) => {
             const isOpen = !!open[col.column_header];

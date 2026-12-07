@@ -36,11 +36,9 @@ const pool = require('../db/pool');
     await db.query(`INSERT INTO call_logs (row_index, user_id, direction, call_state, talk_duration, started_at, ended_at, created_at)
       VALUES (-1, $1, 'outbound', 'completed', 60, '2001-01-02 20:00', '2001-01-02 20:00', '2001-01-02 20:00Z'::timestamptz)`, [agent]);
     const onDay = async (d) => {
-      const report = (await call(`/reports/calls?from=${d}&to=${d}`)).rows.filter((r) => r.agent === 'zz_tz_agent').length;
       const live = (await call(`/reports/live?date=${d}`)).agents.find((a) => a.user_id === agent);
-      assert.strictEqual(live.calls_today, report);
-      assert.strictEqual(live.last_call, report ? '2001-01-02T20:00:00.000Z' : null, 'the saved moment never moves');
-      return report;
+      assert.strictEqual(live.last_call, live.calls_today ? '2001-01-02T20:00:00.000Z' : null, 'the saved moment never moves');
+      return live.calls_today;
     };
     assert.deepStrictEqual([await onDay('2001-01-02'), await onDay('2001-01-03')], [0, 1]);
 

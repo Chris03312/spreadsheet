@@ -30,6 +30,7 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { cellLook, displayValue, applyPatch, applyRemote, HIGHLIGHT_FALLBACK, fontPx, fontStack } from '../lib/sheetStyles';
 import { sharedLine, lineShares } from '../lib/borders';
 import { jumpEdge } from '../lib/gridJump';
+import { SkeletonText } from '../components/Skeleton';
 
 // Google-Sheets-style grid for very big tabs (docs/REFACTOR-BIG-SHEETS.md).
 // Only the rows near the scroll position are in the browser: rows are fetched
@@ -1735,7 +1736,7 @@ export default function SheetView() {
     const merge = merges.get(`${row}:${col}`);
     const srcCol = merge ? merge.c : col;
     const value = valueAt(srcCol, row);
-    if (value === undefined) return { kind: GridCellKind.Loading, allowOverlay: false };
+    if (value === undefined) return { kind: GridCellKind.Loading, allowOverlay: false, skeletonWidth: 40, skeletonWidthVariability: 20, skeletonHeight: 9 };
     const style = merge ? styleAt(merge.c, merge.r) || styleAt(srcCol, row) : styleAt(col, row);
     const shown = merge && row !== merge.r ? '' : value;
     const look = cellLook(style, PLAIN_NUMBER.test(shown));
@@ -2294,7 +2295,7 @@ export default function SheetView() {
                 }}
               />
             ) : (
-              <strong className="proto-title" title={spreadsheet ? spreadsheet.name : ''}>{spreadsheet ? spreadsheet.name : 'Loading…'}</strong>
+              <strong className="proto-title" title={spreadsheet ? spreadsheet.name : ''}>{spreadsheet ? spreadsheet.name : <SkeletonText width={160} />}</strong>
             )}
             <span className="proto-status" role="status">{status}</span>
           </div>

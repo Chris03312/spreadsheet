@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Save, Phone, CheckCircle2, Clock, ClipboardCheck, Timer, Columns3, GripVertical, ArrowUp, ArrowDown, X, Plus } from 'lucide-react';
+import Skeleton from '../Skeleton';
 
 const toText = (list) => (list || []).join(', ');
 const toList = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
@@ -87,7 +88,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
     setNewField('');
   };
 
-  if (!form) return msg ? <div className="error-msg">{msg.text}</div> : null;
+  if (!form) return msg ? <div className="error-msg">{msg.text}</div> : <Skeleton kind="form" rows={6} />;
 
   const words = (key, label) => (
     <label className="call-field">

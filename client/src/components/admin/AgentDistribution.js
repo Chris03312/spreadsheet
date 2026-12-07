@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import AgentTransfer from './AgentTransfer';
 import { useConfirm } from '../ConfirmDialog';
 import { Shuffle, Plus, Pencil, Trash2, ListPlus, X } from 'lucide-react';
+import Skeleton from '../Skeleton';
 
 const nameOf = (a) => a.full_name || a.username;
 const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -216,7 +217,7 @@ export default function AgentDistribution({ headers, spreadsheets, agents, setEr
           {sheetId && (
             <div className="dist-step">
               <span className="dist-step-label">2 · Sheets</span>
-              {!tabs ? <span className="admin-cell-muted">Loading…</span> : (
+              {!tabs ? <Skeleton rows={3} /> : (
                 <div className="dist-tabs">
                   {tabs.map((t) => (
                     <label key={t.id} className={`dist-tab${t.has_agent_column ? '' : ' disabled'}`} title={t.has_agent_column ? '' : 'Add a column headed Agent to distribute this sheet'}>

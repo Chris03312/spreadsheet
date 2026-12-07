@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 const SWITCHES = [
   ['softphone', 'Softphone', 'The whole softphone, for every agent.', 'The softphone disappears for every agent. Calls in progress end and SMS blasts that are sending stop.'],
@@ -63,6 +64,7 @@ export default function SoftphoneSwitches({ headers, readOnly }) {
       </div>
       {readOnly && <div className="readonly-note" role="note">Only the System Administrator can change these settings.</div>}
       {msg && <div className={msg.ok ? 'success-msg' : 'error-msg'}>{msg.text}</div>}
+      {!draft && !msg && <Skeleton kind="list" rows={3} />}
       {draft && SWITCHES.map(([key, label, hint]) => {
         const sub = key !== 'softphone';
         const on = draft[key] && (!sub || draft.softphone);

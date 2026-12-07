@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../AuthContext';
 import { useConfirm } from '../ConfirmDialog';
-import { deviceLabel, setTabDevice, tabDevice } from './smsDevice';
+import { SIM_POLL_MS, deviceLabel, setTabDevice, simLabel as labelOf, tabDevice } from './smsDevice';
+import Skeleton from '../Skeleton';
 
 // The softphone's SMS tab: one message to many numbers, sent by the agent's
 // Call Gateway phone (SMS setup in ⚙). Templates are the agent's campaigns'
@@ -80,7 +81,7 @@ export default function SmsTab(props) {
   }, [token]);
   useEffect(() => { if (devices) setTabDevice(deviceId); }, [devices, deviceId]);
 
-  if (!devices) return <div className="softphone-tabbody softphone-sms"><p className="softphone-empty">Loading…</p></div>;
+  if (!devices) return <div className="softphone-tabbody softphone-sms"><Skeleton kind="form" /></div>;
   const picker = devices.length > 1 ? (
     <div className="softphone-sms-field">
       <label className="softphone-sms-label" htmlFor="sms-phone">Send from phone (this tab)</label>
@@ -93,7 +94,7 @@ export default function SmsTab(props) {
 }
 
 // spreadsheetId / sheetId: the sheet open now; each blast is reported under it.
-function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, draftKey }) {
+function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, picker, draftKey }) {
   const confirm = useConfirm();
   const [setUp, setSetUp] = useState(null); // null = loading
   const [sim, setSim] = useState(null);
@@ -114,6 +115,8 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
   const [progress, setProgress] = useState(null);
   const [today, setToday] = useState({ total: 0, sent: 0, failed: 0 }); // this agent's totals today; reset at midnight
   // Every /status, /blast reply carries today's totals.
+  const [offline, setOffline] = useState(''); // why the phone didn't answer the last check
+  const showSim = useCallback((s) => { setOffline(''); setSim((s.sims || []).find((x) => x.sending) || null); }, []);
   const track = useCallback((d) => { if (d && d.today) setToday(d.today); return d; }, []);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -139,12 +142,12 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
       if (!me.url) return;
       api('/gate').then(setGate).catch(() => {});
       api('/status').then(track).then((s) => {
-        setSim((s.sims || []).find((x) => x.sending) || null);
+        showSim(s);
         if (s.blast && s.blast.total) setProgress(s.blast);
       }).catch((err) => setMsg({ ok: false, text: err.message }));
     }).catch(() => setSetUp(false));
     api('/templates').then((d) => setTemplates({ ...d, loaded: true })).catch(() => {});
-  }, [api, track]);
+  }, [api, track, showSim]);
 
   // While a request waits for an admin, check every 10 seconds.
   const waiting = !!(gate && gate.request && gate.request.status === 'pending');
@@ -165,17 +168,18 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
     return () => clearInterval(t);
   }, [running, setUp, api]);
 
-  // Not sending here: every 10 s pick up a blast started on this phone from another tab.
+  // Not sending here: pick up a SIM changed on the phone, and a blast started on it from another tab.
   // Only while this tab is visible.
   useEffect(() => {
     if (running || !setUp) return undefined;
-    const t = setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      api('/status').then(track).then((s) => { if (s.blast && s.blast.running) setProgress(s.blast); }).catch(() => {});
+    const ask = () => {
+      api('/status').then(track).then((s) => { showSim(s); if (s.blast && s.blast.running) setProgress(s.blast); }).catch((err) => setOffline(err.message));
       if (!waiting) api('/gate').then(setGate).catch(() => {}); // a SIM put in, a series added by an admin
-    }, 10000);
-    return () => clearInterval(t);
-  }, [running, setUp, api, track, waiting]);
+    };
+    const t = setInterval(() => { if (document.visibilityState === 'visible') ask(); }, SIM_POLL_MS);
+    if (socket) socket.on('call:sim-changed', ask);
+    return () => { clearInterval(t); if (socket) socket.off('call:sim-changed', ask); };
+  }, [running, setUp, api, track, showSim, waiting, socket]);
 
   // While a blast runs, and until the SIM has reported its last numbers, follow it
   // (each poll also saves the counts for the reports).
@@ -197,7 +201,7 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
 
   const numbers = parseNumbers(numbersText);
   const parts = smsParts(message);
-  const simLabel = sim ? `SIM ${sim.slot}${sim.carrier ? ` · ${sim.carrier}` : ''}${sim.number ? ` · ${sim.number}` : ''}` : "the phone's default SIM";
+  const simLabel = sim ? labelOf(sim) : "the phone's default SIM";
 
   const start = async () => {
     const ok = await confirm({
@@ -279,7 +283,7 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
     setMessage(t ? t.body : '');
   };
 
-  if (setUp === null) return <div className="softphone-tabbody softphone-sms"><p className="softphone-empty">Loading…</p></div>;
+  if (setUp === null) return <div className="softphone-tabbody softphone-sms"><Skeleton kind="form" /></div>;
   if (!setUp) {
     return (
       <div className="softphone-tabbody softphone-sms">
@@ -294,6 +298,11 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
   return (
     <div className="softphone-tabbody softphone-sms">
       {picker}
+      <div className="softphone-sms-from">
+        {offline ? <span>Can't see the SIM: {offline}</span>
+          : <>Sends from <b>{simLabel}</b><span> (change it on the phone's SMS Settings)</span></>}
+      </div>
+
       <div className="softphone-sms-field">
         <label className="softphone-sms-label" htmlFor="sms-template">Template</label>
         <select id="sms-template" className="softphone-input softphone-sms-select" value={templateId} onChange={(e) => pickTemplate(e.target.value)} disabled={running}>
@@ -307,11 +316,6 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, d
             ) : null;
           })}
         </select>
-      </div>
-
-      <div className="softphone-sms-from">
-        Sends from <b>{simLabel}</b>
-        <span> (change it on the phone's SMS Settings)</span>
       </div>
 
       <div className="softphone-sms-field">

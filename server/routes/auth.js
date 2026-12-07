@@ -4,7 +4,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate, requireRole, isSystemAdminUser } = require('../middleware/auth');
-const { checkCallgate, registerCallgateWebhooks, cleanPhoneUrl } = require('../lib/callgate');
+const { getCallgate, checkCallgate, callSim, registerCallgateWebhooks, cleanPhoneUrl } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
 const { matchCampaigns } = require('../lib/campaignNames');
 const { can, effective, cleanPrivileges, DENIED } = require('../lib/privileges');
@@ -243,6 +243,18 @@ router.put('/me/callgate', authenticate, async (req, res) => {
   } catch (err) {
     console.error('Save CallGate error:', err);
     res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The SIM the dialer's calls go out on, asked from the agent's phone: { known, sim } (callSim in lib/callgate.js).
+router.get('/me/callgate/sim', authenticate, async (req, res) => {
+  try {
+    const phone = await getCallgate(req.user.id);
+    if (!phone) return res.json({ error: 'no phone is set up yet. Add yours in the softphone settings (gear icon).' });
+    const sim = await callSim(phone);
+    res.json({ known: sim !== undefined, sim: sim || null });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
   }
 });
 

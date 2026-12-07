@@ -13,6 +13,8 @@ import CallHistory from './CallHistory';
 import { callResultFor, isCompletePtp, PTP_FILL } from '../lib/callResult';
 import { formatDuration, clockTime, sheetDate, isoDate } from '../lib/format';
 import { officeHour } from '../lib/timezone';
+import Skeleton from './Skeleton';
+import CallSim from './softphone/CallSim';
 
 const STATUS_LABEL = { idle: 'Ready', incoming: 'Incoming', ringing: 'Dialing…', answered: 'In Call', error: 'Error' };
 const STATUS_COLOR = { idle: 'var(--text-muted)', incoming: 'var(--warning)', ringing: 'var(--warning)', answered: 'var(--success)', error: 'var(--danger)' };
@@ -585,6 +587,7 @@ export default function Softphone({
               <button key={key} type="button" role="tab" aria-selected={setupKind === key} className={setupKind === key ? 'active' : ''} onClick={() => setSetupKind(key)}>{text}</button>
             ))}
           </div>
+          {callsOn && setupKind === 'call' && !callgate && <Skeleton kind="form" rows={3} />}
           {callsOn && setupKind === 'call' && callgate && (
             <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
           )}
@@ -736,6 +739,8 @@ export default function Softphone({
                     </label>
                   )}
 
+                  <CallSim token={token} socket={socket} />
+
                   {!inCall && (
                     <div className="softphone-dial-row">
                       <input
@@ -772,7 +777,7 @@ export default function Softphone({
           )}
 
           {smsOn && tab === 'sms' && (
-            <SmsTab key={smsVersion} token={token} spreadsheetId={spreadsheetId} sheetId={sheetId} onSetup={() => { setSetupKind('sms'); setView('settings'); }} />
+            <SmsTab key={smsVersion} token={token} socket={socket} spreadsheetId={spreadsheetId} sheetId={sheetId} onSetup={() => { setSetupKind('sms'); setView('settings'); }} />
           )}
 
           {callsOn && tab === 'history' && !spreadsheetId && (

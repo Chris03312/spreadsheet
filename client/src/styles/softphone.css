@@ -930,6 +930,7 @@ body.softphone-history-docked .proto-sheet { margin-right: calc(var(--softphone-
 .softphone-sms { gap: 9px; padding: 10px 12.5px 12.5px; font-size: 10.5px; }
 .softphone-sms-from { color: var(--text-secondary); line-height: 1.4; }
 .softphone-sms-from span { color: var(--text-muted); }
+.softphone-sms-from.call { padding: 5px 12.5px 8px; font-size: 10.5px; }
 .softphone-sms-field { display: flex; flex-direction: column; gap: 3px; }
 .softphone-sms-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-secondary); }
 .softphone-sms-label select { max-width: 60%; height: 24px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--accent); font: inherit; font-size: 10px; }

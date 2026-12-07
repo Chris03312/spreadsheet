@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { formatTime } from '../../lib/format';
+import Skeleton from '../Skeleton';
 
 // The spreadsheet's recent activity log (who did what).
 export default function ActivityModal({ spreadsheetId, headers, onClose }) {
@@ -19,7 +20,7 @@ export default function ActivityModal({ spreadsheetId, headers, onClose }) {
       <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
         <h2>Activity</h2>
         {activity === null ? (
-          <p style={muted}>Loading…</p>
+          <Skeleton kind="list" />
         ) : activity.length === 0 ? (
           <p style={muted}>No activity yet.</p>
         ) : (

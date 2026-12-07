@@ -6,6 +6,7 @@ import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import { useConfirm } from '../components/ConfirmDialog';
 import { ArrowLeft, Trash2, RotateCcw, Loader2 } from 'lucide-react';
+import Skeleton from '../components/Skeleton';
 
 const formatDate = (value) => new Date(value).toLocaleString([], {
   month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -127,7 +128,7 @@ export default function Trash() {
         {error && <div className="error-msg">{error}</div>}
 
         {shown === null ? (
-          <p className="admin-empty"><Loader2 size={15} className="spin" /> Loading…</p>
+          <Skeleton kind="table" />
         ) : shown.length === 0 ? (
           <div className="empty-state">
             <div className="empty-icon"><Trash2 size={36} strokeWidth={1.2} /></div>

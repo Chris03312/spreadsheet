@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import CallgateSettings from './CallgateSettings';
 import { deviceLabel, setTabDevice, tabDevice } from './smsDevice';
+import Skeleton from '../Skeleton';
 
 // Softphone ⚙ → SMS setup: the agent's SMS phones. Pick one to edit, or add another.
 // Saving or adding makes it this tab's phone. onChanged: remount the SMS tab.
@@ -30,7 +31,7 @@ export default function SmsPhones({ token, onChanged }) {
     onChanged();
   };
 
-  if (!devices) return <p className="softphone-empty">Loading…</p>;
+  if (!devices) return <Skeleton kind="form" />;
   const current = devices.find((d) => d.id === picked);
   return (
     <>

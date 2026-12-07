@@ -96,6 +96,14 @@ async function checkCallgate(phone) {
   }
 }
 
+// The SIM the agent's phone calls from: { slot, carrier, number }, null when Android asks for
+// each call, undefined when the app is too old to say. Android before 5.1 can't tell apps its SIMs
+// and always calls from the phone's default one: { isDefault: true }.
+async function callSim(phone) {
+  const { callSim: sim, android } = await (await callgate(phone, 'GET', null, '/status')).json();
+  return sim === null && parseFloat(android) < 5.1 ? { isDefault: true } : sim;
+}
+
 // Gateway phones sit on the office network: only private IPv4 addresses, so the
 // server can't be pointed at itself (127.x) or at the internet through "Check device".
 const PRIVATE_IPV4 = /^(10\.\d+|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/;
@@ -114,4 +122,4 @@ function cleanPhoneUrl(raw, defaultPort) {
   }
 }
 
-module.exports = { cleanPhoneUrl, getCallgate, callgate, checkCallgate, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };
+module.exports = { cleanPhoneUrl, getCallgate, callgate, checkCallgate, callSim, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };

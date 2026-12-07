@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { MoreVertical } from 'lucide-react';
 import { usePaged } from './Pager';
 import GridContextMenu from '../sheet/GridContextMenu';
+import Skeleton from '../Skeleton';
 
 // "0917, 0918\n0905" -> ['0917', '0918', '0905']
 const split = (text) => text.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
@@ -13,6 +14,7 @@ export default function SmsSettingsTab({ headers }) {
   const [good, setGood] = useState('');
   const [bad, setBad] = useState('');
   const [requests, setRequests] = useState([]);
+  const [loading, setLoading] = useState({ series: true, requests: true });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState('');
   const [menu, setMenu] = useState(null); // { x, y, items } of a request's ⋮ menu
@@ -25,11 +27,13 @@ export default function SmsSettingsTab({ headers }) {
   }, [headers]);
 
   useEffect(() => {
-    api('/series').then((d) => { setGood(d.good.join('\n')); setBad(d.bad.join('\n')); }).catch((err) => setMsg({ ok: false, text: err.message }));
+    api('/series').then((d) => { setGood(d.good.join('\n')); setBad(d.bad.join('\n')); }).catch((err) => setMsg({ ok: false, text: err.message }))
+      .finally(() => setLoading((l) => ({ ...l, series: false })));
   }, [api]);
 
   // Requests refresh every 10 seconds.
-  const loadRequests = useCallback(() => api('/requests').then((d) => setRequests(d.requests)).catch(() => {}), [api]);
+  const loadRequests = useCallback(() => api('/requests').then((d) => setRequests(d.requests)).catch(() => {})
+    .finally(() => setLoading((l) => (l.requests ? { ...l, requests: false } : l))), [api]);
   useEffect(() => {
     loadRequests();
     const t = setInterval(loadRequests, 10000);
@@ -90,7 +94,7 @@ export default function SmsSettingsTab({ headers }) {
           The first 4 digits of the agent's own SIM number (e.g. 0917), checked when they save it in the softphone's SMS setup and on every send.
           <b> Good</b> sends freely. <b>Bad</b> needs an admin to approve a request, good for that SIM until midnight. A series in neither list can't send.
         </p>
-        <div className="sms-series">
+        {loading.series ? <Skeleton kind="form" rows={2} /> : <div className="sms-series">
           <label>
             <span className="sms-series-title good">Good series</span>
             <textarea value={good} onChange={(e) => setGood(e.target.value)} rows={8} placeholder={'0917\n0918'} spellCheck={false} />
@@ -99,10 +103,10 @@ export default function SmsSettingsTab({ headers }) {
             <span className="sms-series-title bad">Bad series (needs approval)</span>
             <textarea value={bad} onChange={(e) => setBad(e.target.value)} rows={8} placeholder="0905" spellCheck={false} />
           </label>
-        </div>
+        </div>}
         <div className="sms-series-actions">
           <span className="goip-updated">One per line or separated by commas.</span>
-          <button type="button" className="btn btn-sm btn-primary" onClick={save} disabled={!!busy}>{busy === 'save' ? 'Saving…' : 'Save series'}</button>
+          <button type="button" className="btn btn-sm btn-primary" onClick={save} disabled={!!busy || loading.series}>{busy === 'save' ? 'Saving…' : 'Save series'}</button>
         </div>
         {msg && <div className={msg.ok ? 'success-msg' : 'error-msg'}>{msg.text}</div>}
       </section>
@@ -110,7 +114,7 @@ export default function SmsSettingsTab({ headers }) {
       <section className="admin-section">
         <h2>Requests today {pending > 0 && <span className="admin-live-badge">{pending} waiting</span>}</h2>
         <p className="page-subtitle">Agents ask here to send from a bad-series SIM. Updates every 10 seconds; requests end at midnight. Reactivate approves a revoked or rejected request again, without the agent asking.</p>
-        {requests.length === 0 ? (
+        {loading.requests ? <Skeleton kind="table" /> : requests.length === 0 ? (
           <div className="goip-updated">No requests today.</div>
         ) : (
           <div className="sms-req-wrap" ref={wrapRef}>

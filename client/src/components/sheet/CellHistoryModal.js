@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { formatTime } from '../../lib/format';
 import { SOURCE_TAGS } from '../admin/ActivityTab';
+import Skeleton from '../Skeleton';
 
 // Edit history of one cell (like "Show edit history" in Google Sheets):
 // every change with the previous value, the new value, who and when.
@@ -25,7 +26,7 @@ export default function CellHistoryModal({ spreadsheetId, sheetId, cell, cellNam
         {columnName && <p className="modal-subtitle">Column: {columnName}{history && history.length > 0 && ` · ${history.length}${history.length === 200 ? '+' : ''} edit${history.length === 1 ? '' : 's'}${history.length === 200 ? ' (latest 200 shown)' : ''}`}</p>}
         {error && <div className="error-msg">{error}</div>}
         {history === null ? (
-          <p style={muted}>Loading…</p>
+          <Skeleton kind="list" />
         ) : history.length === 0 ? (
           <p style={muted}>No edits recorded for this cell yet. Changes are recorded from now on.</p>
         ) : (

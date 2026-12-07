@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import { setTimezone, DEFAULT_TIMEZONE } from '../../lib/timezone';
+import Skeleton from '../Skeleton';
 
 // "UTC+8" for a zone, now (daylight saving included).
 const offset = (zone) => {
@@ -60,6 +61,7 @@ export default function TimezoneSettings({ headers, readOnly }) {
       </div>
       {readOnly && <p className="page-subtitle">Only the System Administrator can change this.</p>}
       {msg && <div className={msg.ok ? 'success-msg' : 'error-msg'} role="status">{msg.text}</div>}
+      {!draft && !msg && <Skeleton kind="form" rows={1} />}
       {draft && (
         <div className="form-group" style={{ maxWidth: 420 }}>
           <label htmlFor="office-timezone">Office timezone</label>

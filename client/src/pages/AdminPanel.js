@@ -15,7 +15,7 @@ import SmsTemplatesTab from '../components/admin/SmsTemplatesTab';
 import SmsSettingsTab from '../components/admin/SmsSettingsTab';
 import CampaignsTab from '../components/admin/CampaignsTab';
 import ActivityTab from '../components/admin/ActivityTab';
-import { CallReport, SmsReport } from '../components/admin/StatsReport';
+import SmsReport from '../components/admin/SmsReport';
 import PageTabs from '../components/admin/PageTabs';
 import LiveFloor from '../components/admin/LiveFloor';
 import DoNotCallSettings from '../components/admin/DoNotCallSettings';
@@ -201,11 +201,10 @@ export default function AdminPanel() {
             <div className="admin-page-head">
               <div>
                 <h2>Reports</h2>
-                <p className="page-subtitle">Calls: totals per agent, and spreadsheet rows to Excel. SMS: texts sent, failed and total.</p>
+                <p className="page-subtitle">Calls: spreadsheet rows to Excel. SMS: texts sent, failed and total.</p>
               </div>
               <PageTabs label="Report page" pages={REPORT_PAGES} value={reportPage} onChange={setReportPage} />
             </div>
-            {reportPage === 'calls' && <CallReport headers={headers} />}
             {/* Hidden, not removed: the ticked tabs and columns stay when looking at SMS. */}
             <div hidden={reportPage !== 'calls'}>
               <section className="admin-section">

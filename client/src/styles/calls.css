@@ -61,15 +61,6 @@
   color: var(--text);
 }
 
-.call-history-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 21.5px;
-  color: var(--text-muted);
-  font-size: 10px;
-}
-
 .call-history-empty {
   display: flex;
   flex-direction: column;

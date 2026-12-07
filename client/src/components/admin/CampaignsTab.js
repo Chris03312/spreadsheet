@@ -3,6 +3,7 @@ import { usePaged } from './Pager';
 import { Plus, Trash2, Save, Users, Search, X } from 'lucide-react';
 import AgentTransfer from './AgentTransfer';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton, { SkeletonText } from '../Skeleton';
 
 const clientOf = (name) => String(name || '').trim().split(' ')[0].toUpperCase();
 const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
@@ -179,7 +180,7 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
             </button>
           )}
 
-          {!loaded ? <p className="admin-empty">Loading…</p>
+          {!loaded ? <Skeleton kind="list" />
             : !campaigns.length ? <p className="admin-empty">No campaigns yet.</p>
               : !groups.length ? <p className="admin-empty">No campaigns match.</p>
                 : groups.map((g) => (
@@ -206,8 +207,8 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
             <div className="campaign-stats">
               <div><span>Spreadsheets</span><strong>{selected.spreadsheet_count}</strong></div>
               <div><span>Agents</span><strong>{savedAgents.size}</strong></div>
-              <div><span>Calls today</span><strong>{summary ? summary.callsToday : '…'}</strong></div>
-              <div><span>Answer rate today</span><strong>{summary ? answerRate : '…'}</strong></div>
+              <div><span>Calls today</span><strong>{summary ? summary.callsToday : <SkeletonText />}</strong></div>
+              <div><span>Answer rate today</span><strong>{summary ? answerRate : <SkeletonText />}</strong></div>
             </div>
 
             <div className="campaign-panel-body">
@@ -256,7 +257,7 @@ export default function CampaignsTab({ headers, agents, setError, setSuccess, on
             </div>
           </section>
         ) : (
-          loaded && <section className="campaign-panel campaign-panel-empty"><p className="admin-empty">Add a campaign to get started.</p></section>
+          <section className="campaign-panel campaign-panel-empty">{loaded ? <p className="admin-empty">Add a campaign to get started.</p> : <Skeleton kind="form" rows={4} />}</section>
         )}
       </div>
     </div>

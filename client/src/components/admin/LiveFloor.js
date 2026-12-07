@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePaged } from './Pager';
 import PageTabs from './PageTabs';
-import { Loader2, RefreshCw, PhoneIncoming, PhoneOutgoing, Search, Phone, MessageSquare } from 'lucide-react';
+import { RefreshCw, PhoneIncoming, PhoneOutgoing, Search, Phone, MessageSquare } from 'lucide-react';
 import { formatDuration } from '../../lib/format';
+import Skeleton, { SkeletonText } from '../Skeleton';
 
 const PAGES = [['calls', 'Calls', Phone], ['sms', 'SMS', MessageSquare]];
 const STATUS = {
@@ -22,6 +23,7 @@ export default function LiveFloor({ headers }) {
   const [range, setRange] = useState('day'); // 'day' | 'week'
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const stat = (value) => (loading && !data ? <SkeletonText /> : value); // no zeros before the first answer
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [campaign, setCampaign] = useState(''); // '' = all campaigns
@@ -117,22 +119,22 @@ export default function LiveFloor({ headers }) {
 
       {page === 'sms' ? (
         <div className="live-summary">
-          <div className="live-stat"><span className="live-stat-value">{smsTotals.total}</span><span className="live-stat-label">Total {dayWord}</span></div>
-          <div className="live-stat"><span className="live-stat-value live-good">{smsTotals.sent}</span><span className="live-stat-label">Sent {dayWord}</span></div>
-          <div className="live-stat"><span className="live-stat-value live-bad">{smsTotals.failed}</span><span className="live-stat-label">Failed {dayWord}</span></div>
-          <div className="live-stat"><span className="live-stat-value">{smsTotals.blasts}</span><span className="live-stat-label">Blasts {dayWord}</span></div>
+          <div className="live-stat"><span className="live-stat-value">{stat(smsTotals.total)}</span><span className="live-stat-label">Total {dayWord}</span></div>
+          <div className="live-stat"><span className="live-stat-value live-good">{stat(smsTotals.sent)}</span><span className="live-stat-label">Sent {dayWord}</span></div>
+          <div className="live-stat"><span className="live-stat-value live-bad">{stat(smsTotals.failed)}</span><span className="live-stat-label">Failed {dayWord}</span></div>
+          <div className="live-stat"><span className="live-stat-value">{stat(smsTotals.blasts)}</span><span className="live-stat-label">Blasts {dayWord}</span></div>
         </div>
       ) : (
       <div className="live-summary">
-        {isToday && <div className="live-stat"><span className="live-stat-value">{active.length}</span><span className="live-stat-label">On call now</span></div>}
-        <div className="live-stat"><span className="live-stat-value">{agents.length}</span><span className="live-stat-label">Agents</span></div>
-        <div className="live-stat"><span className="live-stat-value">{callsToday}</span><span className="live-stat-label">Calls {dayWord}</span></div>
-        <div className="live-stat"><span className="live-stat-value">{formatDuration(talkToday)}</span><span className="live-stat-label">Talk {dayWord}</span></div>
+        {isToday && <div className="live-stat"><span className="live-stat-value">{stat(active.length)}</span><span className="live-stat-label">On call now</span></div>}
+        <div className="live-stat"><span className="live-stat-value">{stat(agents.length)}</span><span className="live-stat-label">Agents</span></div>
+        <div className="live-stat"><span className="live-stat-value">{stat(callsToday)}</span><span className="live-stat-label">Calls {dayWord}</span></div>
+        <div className="live-stat"><span className="live-stat-value">{stat(formatDuration(talkToday))}</span><span className="live-stat-label">Talk {dayWord}</span></div>
       </div>
       )}
 
       {loading && !data ? (
-        <div className="goip-status-loading"><Loader2 size={18} className="spin" /> Loading floor…</div>
+        <Skeleton kind="tiles" rows={12} />
       ) : agents.length === 0 ? (
         <div className="goip-updated">{allAgents.length ? 'No agents match this campaign or search.' : 'No agent accounts yet.'}</div>
       ) : (

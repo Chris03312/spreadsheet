@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { MoreVertical, Plus, Search } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
 import GridContextMenu from '../sheet/GridContextMenu';
+import Skeleton from '../Skeleton';
 
 const clientOf = (name) => String(name || '').trim().split(' ')[0].toUpperCase();
 const MAX_MESSAGE = 1600;
@@ -12,6 +13,7 @@ const MAX_MESSAGE = 1600;
 export default function SmsTemplatesTab({ headers }) {
   const confirm = useConfirm();
   const [data, setData] = useState({ campaigns: [], templates: [] });
+  const [loading, setLoading] = useState(true);
   const [campaignId, setCampaignId] = useState(null);
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(null); // { id?, name, body }
@@ -29,7 +31,7 @@ export default function SmsTemplatesTab({ headers }) {
   const load = () => api('').then((d) => {
     setData(d);
     setCampaignId((id) => (d.campaigns.some((c) => c.id === id) ? id : (d.campaigns[0] || {}).id || null));
-  }).catch((err) => setMsg({ ok: false, text: err.message }));
+  }).catch((err) => setMsg({ ok: false, text: err.message })).finally(() => setLoading(false));
   useEffect(() => { load(); }, [headers]);
 
   const visible = useMemo(() => {
@@ -97,11 +99,13 @@ export default function SmsTemplatesTab({ headers }) {
               <span className="campaign-item-text"><strong>{c.name}</strong><span>{countOf(c.id)} template{countOf(c.id) === 1 ? '' : 's'}</span></span>
             </button>
           ))}
-          {!data.campaigns.length && <p className="admin-empty">No campaigns yet. Create one in Campaigns.</p>}
+          {loading && <Skeleton kind="list" />}
+          {!loading && !data.campaigns.length && <p className="admin-empty">No campaigns yet. Create one in Campaigns.</p>}
           {query && data.campaigns.length > 0 && !visible.length && <p className="admin-empty">No campaigns match.</p>}
         </aside>
 
         <section className="sms-tpl-main">
+          {loading && <Skeleton kind="tiles" rows={4} />}
           {campaign && (
             <>
               <div className="sms-tpl-head">

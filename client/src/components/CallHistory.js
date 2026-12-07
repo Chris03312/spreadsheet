@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { formatDuration, formatTime } from '../lib/format';
 import { useConfirm } from './ConfirmDialog';
+import Skeleton from './Skeleton';
 
 // Plays a call recording made by the agent's gateway phone. The file is
 // loaded with the login token (an <audio src> can't send it) when clicked.
@@ -220,7 +221,7 @@ export default function CallHistory({
       )}
 
       {loading ? (
-        <div className="call-history-loading">Loading…</div>
+        <Skeleton kind="list" />
       ) : logs.length === 0 ? (
         <div className="call-history-empty">
           <Phone size={16} />

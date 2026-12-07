@@ -3,6 +3,7 @@ import { CalendarClock, Phone, X, Loader2, Trash2, CalendarPlus } from 'lucide-r
 import { formatTime } from '../../lib/format';
 import { officeInput, fromOfficeInput } from '../../lib/timezone';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 // Scheduled callbacks for the active sheet, backed by the existing
 // scheduled-calls API and scheduler. The scheduler dials due rows through the
@@ -125,7 +126,7 @@ export default function CallbacksPanel({
         </div>
 
         {loading ? (
-          <div className="callbacks-empty"><Loader2 size={15} className="spin" /> Loading…</div>
+          <Skeleton kind="list" rows={3} />
         ) : pending.length === 0 ? (
           <div className="callbacks-empty">No callbacks scheduled for this sheet.</div>
         ) : (

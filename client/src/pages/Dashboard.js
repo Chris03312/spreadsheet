@@ -9,6 +9,7 @@ import { startServerJob, onTaskDone } from '../lib/backgroundTasks';
 import { useConfirm, usePrompt } from '../components/ConfirmDialog';
 import { Upload, Plus, Trash2, Settings, FolderOpen, Search, Loader2, MoreVertical } from 'lucide-react';
 import GridContextMenu from '../components/sheet/GridContextMenu';
+import Skeleton from '../components/Skeleton';
 
 function EmptyState({ title, text }) {
   return (
@@ -209,9 +210,7 @@ export default function Dashboard() {
   let content;
   if (loading) {
     content = (
-      <div className="file-list">
-        {[1, 2, 3].map((i) => <div key={i} className="spreadsheet-card skeleton-card"><div className="skeleton-line skeleton-title" /></div>)}
-      </div>
+      <Skeleton kind="table" rows={8} />
     );
   } else {
     // Campaigns on the left, the chosen list as a table (full file names wrap).

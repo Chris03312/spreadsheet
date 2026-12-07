@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { formatTime } from '../../lib/format';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 const colName = (c) => {
   let s = '';
@@ -78,7 +79,7 @@ export default function VersionHistoryModal({ spreadsheetId, sheetId, sheetName,
         {error && <div className="error-msg">{error}</div>}
         <div className="version-layout">
           <div className="version-list">
-            {versions === null && <p className="version-muted">Loading…</p>}
+            {versions === null && <Skeleton />}
             {versions && versions.length === 0 && <p className="version-muted">No edits recorded yet. Versions start from the first edit after this feature was added.</p>}
             {(versions || []).map((v, i) => (
               <button
@@ -94,7 +95,7 @@ export default function VersionHistoryModal({ spreadsheetId, sheetId, sheetName,
           </div>
           <div className="version-detail">
             {!picked && <p className="version-muted">Select a version on the left.</p>}
-            {picked && !diff && <p className="version-muted">Loading…</p>}
+            {picked && !diff && !error && <Skeleton kind="table" />}
             {picked && diff && (
               diff.total === 0 || (latest && picked.at === latest.at) ? (
                 <p className="version-muted">This is the sheet as it is now: nothing to restore.</p>

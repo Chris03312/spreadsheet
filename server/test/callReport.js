@@ -1,4 +1,4 @@
-// Call days and times (reports /calls and /live, call history) against the local database: node server/test/callReport.js
+// Call days and times (reports /live, call history) against the local database: node server/test/callReport.js
 // Everything runs in one transaction that is rolled back, so nothing is saved.
 const assert = require('assert');
 const express = require('express');
@@ -29,18 +29,6 @@ const pool = require('../db/pool');
       .use('/sheets', require('../routes/calls'))
       .use(require('../routes/reports'));
     server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
-    const get = async (qs) => {
-      const res = await fetch(`http://127.0.0.1:${server.address().port}/calls?${qs}`);
-      assert.strictEqual(res.status, 200);
-      return (await res.json()).rows.filter((r) => r.agent === 'ZZ Call Test');
-    };
-    const row = (calls, answered, talk) => [{ agent: 'ZZ Call Test', calls, answered, talk }];
-    assert.deepStrictEqual(await get('from=2001-01-02&to=2001-01-02'), row(3, 2, 90));
-    assert.deepStrictEqual(await get(`from=2001-01-02&to=2001-01-02&campaignId=${campaign}`), row(2, 1, 60));
-    assert.deepStrictEqual(await get('from=2001-01-03&to=2001-01-03'), row(1, 0, 0));
-    assert.deepStrictEqual(await get(''), row(4, 2, 90));
-    assert.deepStrictEqual(await get('from=2001-01-04'), []);
-
     const base = `http://127.0.0.1:${server.address().port}`;
     const live = async (date) => (await (await fetch(`${base}/live?date=${date}`)).json()).agents.find((a) => a.user_id === user);
     const day = await live('2001-01-02');

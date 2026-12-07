@@ -10,6 +10,8 @@ require.cache[require.resolve('../db/pool')] = {
 };
 
 const seen = [];
+let simOnPhone; // undefined: an app from before it reported the call SIM
+let android = '9';
 let phoneInCall = false; // what the fake phone reports on GET /status
 const srv = http.createServer((req, res) => {
   let b = '';
@@ -18,7 +20,7 @@ const srv = http.createServer((req, res) => {
     const authed = req.headers.authorization === 'Basic ' + Buffer.from('u:p').toString('base64');
     if (req.url === '/api/v1/status') {
       res.statusCode = authed ? 200 : 401;
-      return res.end(JSON.stringify({ inCall: phoneInCall, recordingReady: true }));
+      return res.end(JSON.stringify({ inCall: phoneInCall, recordingReady: true, callSim: simOnPhone, android }));
     }
     seen.push([req.method, req.url, req.headers.authorization, b]);
     if (authed && req.url === '/api/v1/calls') phoneInCall = req.method === 'POST';
@@ -29,13 +31,23 @@ const srv = http.createServer((req, res) => {
 
 srv.listen(18084, async () => {
   const softphone = require(path.join(__dirname, '..', 'softphone'));
-  const { checkCallgate } = require(path.join(__dirname, '..', 'lib', 'callgate'));
+  const { checkCallgate, callSim } = require(path.join(__dirname, '..', 'lib', 'callgate'));
 
   await checkCallgate(phones[1]);
   assert.deepStrictEqual(seen.shift().slice(0, 2), ['GET', '/api/v1/webhooks']);
   await assert.rejects(checkCallgate({ ...phones[1], password: 'bad' }), /rejected the username/);
   await assert.rejects(checkCallgate({ url: 'http://127.0.0.1:1' }), /Cannot reach/);
   seen.length = 0;
+
+  assert.strictEqual(await callSim(phones[1]), undefined);
+  simOnPhone = null;
+  assert.strictEqual(await callSim(phones[1]), null, 'Android asks for each call');
+  android = '4.4.2';
+  assert.deepStrictEqual(await callSim(phones[1]), { isDefault: true }, 'KitKat cannot tell');
+  android = '10';
+  assert.strictEqual(await callSim(phones[1]), null);
+  simOnPhone = { slot: 2, carrier: 'TNT', number: '' };
+  assert.deepStrictEqual(await callSim(phones[1]), simOnPhone);
 
   const info = await softphone.originateCall('+639171234567', { userId: 1 });
   assert.deepStrictEqual(seen[0], ['POST', '/api/v1/calls', 'Basic ' + Buffer.from('u:p').toString('base64'), '{"call":{"phoneNumber":"+639171234567"}}'], 'dialed as typed');

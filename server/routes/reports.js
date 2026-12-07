@@ -284,29 +284,6 @@ const statsParams = (q) => {
   return [day(q.from), day(q.to), /^\d+$/.test(q.campaignId || '') ? Number(q.campaignId) : null];
 };
 
-// Call stats per agent. Days go by created_at, as on the live floor.
-router.get('/calls', async (req, res) => {
-  try {
-    const { rows } = await pool.query(
-      `SELECT COALESCE(NULLIF(u.full_name, ''), u.username, 'Deleted user') AS agent,
-              COUNT(*)::int AS calls, COUNT(*) FILTER (WHERE cl.call_state = 'completed')::int AS answered,
-              COALESCE(SUM(cl.talk_duration), 0)::int AS talk
-       FROM call_logs cl
-       LEFT JOIN spreadsheets s ON s.id = cl.spreadsheet_id
-       LEFT JOIN users u ON u.id = cl.user_id
-       WHERE ($1::date IS NULL OR cl.created_at >= ${dayStart('$1::date')}) AND ($2::date IS NULL OR cl.created_at < ${dayStart('$2::date + 1')})
-         AND ($3::int IS NULL OR s.campaign_id = $3)
-       GROUP BY u.id
-       ORDER BY 1`,
-      statsParams(req.query)
-    );
-    res.json({ rows });
-  } catch (err) {
-    console.error('Error loading call report:', err.message);
-    res.status(500).json({ error: 'Failed to load the call report.' });
-  }
-});
-
 // SMS stats per campaign, spreadsheet, sheet, agent and sending number, for blasts
 // started from..to (YYYY-MM-DD, both optional), optionally one campaign.
 router.get('/sms', async (req, res) => {

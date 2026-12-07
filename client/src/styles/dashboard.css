@@ -109,58 +109,38 @@
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Skeleton loading placeholders */
-.skeleton-card {
-  pointer-events: none;
-  animation: none;
-  min-height: 106px;
-}
-
-.skeleton-line {
-  height: 11.5px;
-  border-radius: 5.5px;
-  position: relative;
-  overflow: hidden;
-  background: var(--surface-soft);
-}
-
+/* Skeletons (components/Skeleton.js): shown after a moment, so quick loads don't flash. */
+.skeleton, .skeleton-text, .skeleton-page { animation: skeletonIn 0.15s ease 0.12s both; }
+.skeleton { display: flex; flex-direction: column; gap: 11px; width: 100%; padding: 9px 0; }
+.skeleton .skeleton { animation: none; }
+.skeleton-line { display: block; height: 10px; border-radius: 5px; position: relative; overflow: hidden; background: var(--border); }
 .skeleton-line::after {
   content: '';
   position: absolute;
   inset: 0;
   transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.8), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
   animation: shimmer 1.4s infinite;
 }
+.skeleton-text { display: inline-block; max-width: 100%; vertical-align: middle; }
+.skeleton-table { gap: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
+.skeleton-row { display: grid; grid-template-columns: 2fr 1fr 1.5fr 1fr; gap: 18px; padding: 13px 14px; }
+.skeleton-row + .skeleton-row { border-top: 1px solid var(--border); }
+.skeleton-item { display: flex; align-items: center; gap: 10px; padding: 3px 9px; }
+.skeleton-item > span:last-child { flex: 1; display: grid; gap: 7px; }
+.skeleton-avatar { flex: none; width: 28px; height: 28px; border-radius: 8px; }
+.skeleton-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(207px, 1fr)); }
+.skeleton-tile { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.skeleton-field { display: grid; gap: 7px; }
+.skeleton-box { height: 32px; border-radius: 8px; }
+.skeleton-topbar { display: flex; align-items: center; justify-content: space-between; height: 51px; padding: 0 24px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.skeleton-page-body { max-width: 1100px; margin: 0 auto; padding: 32px 24px; }
+.skeleton-page-body .skeleton-title { height: 16px; margin-bottom: 20px; }
+.skeleton-page-sheet .skeleton-table { border-radius: 0; border-width: 0 0 1px; }
 
+@keyframes skeletonIn { from { opacity: 0; } }
 @keyframes shimmer {
   100% { transform: translateX(100%); }
-}
-
-.skeleton-title {
-  width: 55%;
-  height: 14.5px;
-  margin-bottom: 9px;
-}
-
-.skeleton-sub {
-  width: 85%;
-  margin-bottom: 20px;
-}
-
-.skeleton-meta {
-  display: flex;
-  justify-content: space-between;
-  border-top: 1px solid var(--border);
-  padding-top: 11px;
-}
-
-.skeleton-meta-line {
-  width: 81px;
-}
-
-.skeleton-meta-line.short {
-  width: 49.5px;
 }
 
 .spreadsheet-card:hover {

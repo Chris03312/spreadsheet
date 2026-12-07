@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Search, ArrowDownAZ, ArrowUpZA, ArrowDown10, ArrowUp01, X } from 'lucide-react';
+import { Search, ArrowDownAZ, ArrowUpZA, ArrowDown10, ArrowUp01, X } from 'lucide-react';
+import Skeleton from '../Skeleton';
 
 // One column's filter, like Google Sheets: sort (A-Z / Z-A, highest / lowest, by
 // colour; click again to flip), tick the values to show (with how many rows have
@@ -143,7 +144,7 @@ function FilterMenu({ col, x, y, title, valuesUrl, headers, criterion, sort, can
       </div>
       <div className="filter-menu-list">
         {error && <div className="filter-menu-note">{error}</div>}
-        {!values && !error && <div className="filter-menu-note"><Loader2 size={13} className="spin" /> Loading…</div>}
+        {!values && !error && <Skeleton rows={6} />}
         {values && shown.slice(0, MAX_LISTED).map((v) => (
           <label key={v.value} className="filter-menu-item">
             <input type="checkbox" checked={!!checked && checked.has(v.value)} onChange={() => toggle(v.value)} disabled={locked} />

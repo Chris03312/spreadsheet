@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { usePaged } from './Pager';
 import { ShieldOff, Plus, Trash2, Loader2 } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 // Admin-managed list of numbers agents may never dial. The server checks it
 // before every CallGate dial, so stale lead lists cannot bypass it.
@@ -94,7 +95,7 @@ export default function DoNotCallSettings({ headers, readOnly }) {
       </form>
 
       {loading ? (
-        <div className="goip-status-loading"><Loader2 size={18} className="spin" /> Loading…</div>
+        <Skeleton kind="table" />
       ) : rows.length === 0 ? (
         <p className="admin-empty">No blocked numbers.</p>
       ) : (

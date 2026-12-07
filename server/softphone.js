@@ -240,6 +240,16 @@ function attachSocketServer(server) {
   emitter = (room, event, payload) => server.to(room).emit(event, payload);
 }
 
+// Another SIM was picked on this agent's phone: everyone using that phone (calls or SMS) asks it again.
+async function simChanged(userId) {
+  const host = (col) => `substring(${col} from '^https?://([^:/]+)')`;
+  const { rows } = await pool.query(
+    `WITH phone AS (SELECT ${host('callgate_url')} AS host FROM users WHERE id = $1)
+     SELECT u.id FROM users u, phone WHERE ${host('u.callgate_url')} = phone.host
+     UNION SELECT d.user_id FROM sms_devices d, phone WHERE ${host('d.url')} = phone.host`, [userId]);
+  rows.forEach((r) => emitCall(r.id, 'call:sim-changed', {}));
+}
+
 function setEmitter(fn) {
   emitter = fn;
 }
@@ -247,6 +257,7 @@ function setEmitter(fn) {
 module.exports = {
   attachSocketServer,
   setEmitter,
+  simChanged,
   callRoom,
   originateCall,
   hangupCall,

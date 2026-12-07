@@ -3,6 +3,7 @@ import { usePaged } from './Pager';
 import { UserPlus, Trash2, Loader2, Search, Save, FileUp, Eye, EyeOff } from 'lucide-react';
 import ImportUsersModal from './ImportUsersModal';
 import { useConfirm } from '../ConfirmDialog';
+import Skeleton from '../Skeleton';
 
 const ROLE_OPTIONS = [
   ['agent', 'Agent'],
@@ -168,7 +169,7 @@ export default function UsersTab({ users, setUsers, currentUser, headers, loadin
           </div>
 
           {loading ? (
-            <p className="admin-empty">Loading users...</p>
+            <Skeleton kind="table" rows={10} />
           ) : filtered.length === 0 ? (
             <p className="admin-empty">No users found.</p>
           ) : (
