@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.callcenter.gateway'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.callcenter.gateway'
+        // Android 6.0 and up. Below 6 has no runtime permissions or TelecomManager.placeCall.
+        minSdk 19
+        // Kept at 28 on purpose: newer targets add background-microphone and
+        // foreground-service rules that would stop call recording on a
+        // dedicated gateway phone. Android 14 still installs apps targeting 23+.
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 28
+        // Same package as v1: installs over it and keeps its login and recordings.
+        versionCode 2
+        versionName '2.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Signed with the debug key so it can be sideloaded without a keystore.
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

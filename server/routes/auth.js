@@ -4,7 +4,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const pool = require('../db/pool');
 const { authenticate, requireRole, isSystemAdminUser } = require('../middleware/auth');
-const { checkCallgate, registerCallgateWebhooks } = require('../lib/callgate');
+const { checkCallgate, registerCallgateWebhooks, cleanPhoneUrl } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
 const { matchCampaigns } = require('../lib/campaignNames');
 const { can, effective, cleanPrivileges, DENIED } = require('../lib/privileges');
@@ -87,17 +87,7 @@ function clearFailures(req, username) {
 }
 
 // '' -> null (off); "192.168.1.50" -> "http://192.168.1.50:8084" (the app's port); false if invalid.
-function cleanCallgateUrl(raw) {
-  const s = String(raw ?? '').trim();
-  if (!s) return null;
-  try {
-    const u = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
-    if (u.username || u.password || u.pathname !== '/' || u.search) return false;
-    return `${u.protocol}//${u.hostname}:${u.port || 8084}`;
-  } catch (e) {
-    return false;
-  }
-}
+const cleanCallgateUrl = (raw) => cleanPhoneUrl(raw, 8084);
 
 // Email is optional; blank means none.
 const optionalEmail = (email) => String(email ?? '').trim() || null;
@@ -228,7 +218,7 @@ router.get('/me/callgate', authenticate, async (req, res) => {
 // Body: { url, username, password }. A blank url turns CallGate off.
 router.put('/me/callgate', authenticate, async (req, res) => {
   const url = cleanCallgateUrl(req.body.url);
-  if (url === false) return res.status(400).json({ error: 'Enter the phone address, e.g. 192.168.1.50 or http://192.168.1.50:8084' });
+  if (url === false) return res.status(400).json({ error: 'Enter the phone address on the office network, e.g. 192.168.1.50 or http://192.168.1.50:8084' });
   const username = String(req.body.username ?? '').trim().slice(0, 100) || null;
   const plainPassword = String(req.body.password ?? '').slice(0, 200);
   const password = plainPassword ? encryptSecret(plainPassword) : '';
@@ -257,10 +247,10 @@ router.put('/me/callgate', authenticate, async (req, res) => {
 });
 
 // Check the phone in the form (unsaved values; blank password = the saved one) answers.
-// shortcut: any agent can make the server probe a LAN address; fine on a trusted office LAN.
+// Only office-network addresses are accepted (cleanPhoneUrl).
 router.post('/me/callgate/check', authenticate, async (req, res) => {
   const url = cleanCallgateUrl(req.body.url);
-  if (!url) return res.status(400).json({ error: 'Enter the phone address, e.g. 192.168.1.50 or http://192.168.1.50:8084' });
+  if (!url) return res.status(400).json({ error: 'Enter the phone address on the office network, e.g. 192.168.1.50 or http://192.168.1.50:8084' });
   try {
     let password = String(req.body.password ?? '');
     if (!password) {
@@ -397,6 +387,8 @@ router.put('/users/:userId', admin, async (req, res) => {
       [role ?? null, req.params.userId, fullName !== undefined, fullName ?? null, privileges]
     );
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found.' });
+    // Only agents are assigned to campaigns: an agent made admin leaves theirs.
+    if (result.rows[0].role !== 'agent') await pool.query('DELETE FROM campaign_agents WHERE user_id = $1', [req.params.userId]);
     res.json(withCan(result.rows[0]));
   } catch (err) {
     if (duplicateError(err, res)) return;
@@ -508,7 +500,7 @@ router.post('/admin/import-users', admin, async (req, res) => {
            ON CONFLICT DO NOTHING RETURNING ${USER_FIELDS}`,
           [v.username, v.fullName, hashed, v.role, v.firstLogin, v.role === 'agent' ? encryptSecret(v.password) : null]
         );
-        if (rows[0] && v.campaignIds.length) {
+        if (rows[0] && v.campaignIds.length && v.role === 'agent') { // only agents work campaigns
           await client.query(
             'INSERT INTO campaign_agents (campaign_id, user_id) SELECT unnest($1::int[]), $2 ON CONFLICT DO NOTHING',
             [v.campaignIds, rows[0].id]

@@ -12,13 +12,13 @@
  */
 
 const pool = require('./db/pool');
-const rowOrder = require('./lib/rowOrder');
-const { getAccess } = require('./lib/access');
 const { normalizePhone, dialableNumber } = require('./lib/phone');
 const { getCallgate, callgate, registerCallgateWebhooks } = require('./lib/callgate');
-const { linkRecordingToLog } = require('./lib/recordings');
+const { getSwitches, callsOn } = require('./lib/switches');
 
-let io = null; // Socket.io server reference
+// Delivers events to the agent's browsers: (room, event, payload). The calls service
+// (call-server.js) sends them to the main server, which owns the browsers' connections.
+let emitter = null;
 
 // Per-user active call. Each agent has one phone line, so keying by user id
 // keeps agents from ever touching each other's calls.
@@ -30,8 +30,8 @@ function callRoom(userId) {
 }
 
 function emitCall(userId, event, payload) {
-  if (!io || !userId) return;
-  io.to(callRoom(userId)).emit(event, payload);
+  if (!emitter || !userId) return;
+  emitter(callRoom(userId), event, payload);
 }
 
 function publicCall(state) {
@@ -58,6 +58,7 @@ function getActiveCalls() {
  * @param {object} meta – { spreadsheetId, sheetId, rowIndex, userId }
  */
 async function originateCall(phoneNumber, meta) {
+  if (!callsOn(await getSwitches())) throw new Error('Calling is turned off by an admin.');
   const phone = await getCallgate(meta.userId);
   if (!phone) throw new Error('Set up your phone first: click ⚙ in the softphone.');
   return callgateDial(phone, phoneNumber, meta);
@@ -233,95 +234,26 @@ function isUserBusy(userId) {
   return !!(userId && activeByUser.has(userId));
 }
 
-/**
- * Register call-related socket events from connected clients.
- * @param {Socket} socket – an individual client socket
- */
-function registerCallSocketHandlers(socket) {
-  const userId = socket.user.id;
-  socket.join(callRoom(userId));
-
-  // Runs a call action, reporting failures back to this socket only.
-  const handle = (event, fn) => socket.on(event, async (data = {}) => {
-    try {
-      await fn(data);
-    } catch (err) {
-      socket.emit('call:error', { message: err.message });
-    }
-  });
-
-  handle('call:dial', async (data) => {
-    const callInfo = await originateCall(data.phoneNumber, {
-      spreadsheetId: data.spreadsheetId,
-      sheetId: data.sheetId,
-      rowIndex: data.rowIndex,
-      userId,
-    });
-    socket.emit('call:initiated', callInfo);
-  });
-  handle('call:hangup', () => hangupCall(null, userId));
-
-  // Save call log + notes to database
-  socket.on('call:save-log', async (data) => {
-    try {
-      // A call dialed outside any spreadsheet (dashboard, admin panel) is logged without one.
-      const sheetless = data.spreadsheetId === undefined || data.spreadsheetId === null || data.spreadsheetId === '';
-      if (sheetless) { data.spreadsheetId = null; data.sheetId = null; data.rowIndex = -1; }
-      const access = sheetless || await getAccess(socket.user, data.spreadsheetId);
-      if (!access) {
-        socket.emit('call:error', { message: 'You have no access to this spreadsheet.' });
-        return;
-      }
-      // rowIndex is the position on screen; call_logs store the row id (lib/rowOrder.js).
-      const [logRid] = Number.isInteger(data.rowIndex) && data.rowIndex >= 0 && data.sheetId
-        ? await rowOrder.ridsForRead(data.sheetId, [data.rowIndex]) : [null];
-      const result = await pool.query(
-        `INSERT INTO call_logs
-          (spreadsheet_id, sheet_id, row_index, user_id, direction, phone_number,
-           call_state, ring_duration, talk_duration, notes,
-           started_at, answered_at, ended_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-         RETURNING *`,
-        [
-          data.spreadsheetId,
-          data.sheetId,
-          logRid ?? -1,
-          userId,
-          data.direction || 'outbound',
-          data.phoneNumber || '',
-          data.callState || 'completed',
-          data.ringDuration || 0,
-          data.talkDuration || 0,
-          data.notes || '',
-          data.startedAt,
-          data.answeredAt || null,
-          data.endedAt,
-        ]
-      );
-      // The gateway phone may have uploaded this call's recording already.
-      await linkRecordingToLog(result.rows[0].id).catch((err) => {
-        console.error('[Softphone] Recording link failed:', err.message);
-      });
-      socket.emit('call:log-saved', result.rows[0]);
-    } catch (err) {
-      console.error('[Softphone] Failed to save call log:', err.message);
-      socket.emit('call:error', { message: 'Failed to save call log' });
-    }
-  });
+// Same process as Socket.io (tests): emit directly.
+function attachSocketServer(server) {
+  emitter = (room, event, payload) => server.to(room).emit(event, payload);
 }
 
-function attachSocketServer(server) {
-  io = server;
+function setEmitter(fn) {
+  emitter = fn;
 }
 
 module.exports = {
   attachSocketServer,
-  registerCallSocketHandlers,
+  setEmitter,
+  callRoom,
   originateCall,
   hangupCall,
   isUserBusy,
   endCallgateCall,
   callgateEvent,
   getActiveCalls,
+  // Admin turned calling off: end every call in progress.
+  hangupAll: () => Promise.all([...activeByUser.keys()].map((userId) => hangupCall(null, userId).catch(() => {}))),
   getActiveCall: (userId) => (activeByUser.has(userId) ? publicCall(activeByUser.get(userId)) : null),
 };

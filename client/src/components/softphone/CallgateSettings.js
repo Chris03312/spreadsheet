@@ -1,28 +1,77 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 // The agent's gateway phone running our Call Gateway app (gateway-app/): address + login
 // shown on the app's screen. (The original CallGate app works too, without recording.)
 // The password is never sent back; leaving it blank keeps the saved one.
+// kind 'call': the call login (app Home screen); 'sms': the SMS login (app's SMS page), its own port and password.
+const KINDS = {
+  call: { port: '8084', path: '/api/auth/me/callgate', title: 'Call setup', hint: <>For calls and recordings. Open the <b>Call Gateway</b> app on your phone: its Home screen shows the address, username and password to enter here.</> },
+  sms: { port: '8086', path: '/api/sms/me', title: 'SMS setup', hint: <>For the SMS tab. Open the <b>Call Gateway</b> app's <b>SMS</b> page and switch SMS gateway on: it shows the address, username and password. This login is separate from the call one.</> },
+};
+
 // Saved url "http://192.168.1.50:8084" -> { ip: '192.168.1.50', port: '8084' }.
-function splitUrl(url) {
+function splitUrl(url, defaultPort) {
   try {
     const u = new URL(url);
-    return { ip: u.hostname, port: u.port || '8084' };
+    return { ip: u.hostname, port: u.port || defaultPort };
   } catch (e) {
-    return { ip: '', port: '8084' };
+    return { ip: '', port: defaultPort };
   }
 }
 
-export default function CallgateSettings({ config, token, onSaved }) {
-  const [ip, setIp] = useState(splitUrl(config.url).ip);
-  const [port, setPort] = useState(splitUrl(config.url).port);
+// "0917 111 2222" / "+639171112222" -> "09171112222" (to match a request's numbers).
+const simDigits = (v) => String(v || '').replace(/\D/g, '').replace(/^63/, '0');
+
+// SMS: deviceId = the phone being edited (X-Sms-Device); isNew = adding another phone.
+export default function CallgateSettings({ config, token, onSaved, kind = 'call', deviceId = null, isNew = false }) {
+  const k = KINDS[kind];
+  const [ip, setIp] = useState(splitUrl(config.url, k.port).ip);
+  const [port, setPort] = useState(splitUrl(config.url, k.port).port);
   const ipTrim = ip.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  const url = ipTrim ? `${ipTrim}:${port.trim() || '8084'}` : ''; // blank IP removes the phone
-  const portOk = /^\d{1,5}$/.test(port.trim() || '8084') && Number(port.trim() || 8084) >= 1 && Number(port.trim() || 8084) <= 65535;
+  const portValue = port.trim() || k.port;
+  const url = ipTrim ? `${ipTrim}:${portValue}` : ''; // blank IP removes the phone
+  const portOk = /^\d{1,5}$/.test(portValue) && Number(portValue) >= 1 && Number(portValue) <= 65535;
   const [username, setUsername] = useState(config.username);
   const [password, setPassword] = useState('');
+  // SMS only: the SIMs' own numbers, both optional (one SIM: fill just that one).
+  const [sim1, setSim1] = useState(config.sim1 || '');
+  const [sim2, setSim2] = useState(config.sim2 || '');
   const [msg, setMsg] = useState(null);
-  const [busy, setBusy] = useState(''); // 'save' | 'check'
+  const [busy, setBusy] = useState(''); // 'save' | 'check' | 'request'
+  // SMS: the agent's latest bad-series request today; one request covers SIM 1 and SIM 2 together.
+  const [request, setRequest] = useState(null);
+  const typedSims = [sim1, sim2].map(simDigits).filter(Boolean);
+  const covered = !!request && !['rejected', 'revoked'].includes(request.status) && typedSims.length > 0
+    && typedSims.every((n) => n === request.sim_number || n === request.sim_number2);
+  const pending = covered && request.status === 'pending';
+  useEffect(() => {
+    if (kind !== 'sms') return undefined;
+    const load = () => fetch('/api/sms/requests/mine', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.json()).then((d) => setRequest(d.request || null)).catch(() => {});
+    load();
+    if (!pending) return undefined;
+    const t = setInterval(load, 10000); // until an admin decides
+    return () => clearInterval(t);
+  }, [kind, token, pending]);
+
+  const requestApproval = async () => {
+    setBusy('request');
+    setMsg(null);
+    try {
+      const res = await fetch('/api/sms/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sim1, sim2 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      setRequest(data.request);
+    } catch (err) {
+      setMsg({ ok: false, text: err.message });
+    } finally {
+      setBusy('');
+    }
+  };
 
   const send = async (kind, path, method) => {
     setBusy(kind);
@@ -30,8 +79,8 @@ export default function CallgateSettings({ config, token, onSaved }) {
     try {
       const res = await fetch(path, {
         method,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ url, username, password }),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(k === KINDS.sms && deviceId ? { 'X-Sms-Device': String(deviceId) } : {}) },
+        body: JSON.stringify(k === KINDS.sms ? { url, username, password, sim1, sim2, new: isNew } : { url, username, password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -46,12 +95,14 @@ export default function CallgateSettings({ config, token, onSaved }) {
 
   const save = async (e) => {
     e.preventDefault();
-    const data = await send('save', '/api/auth/me/callgate', 'PUT');
+    const data = await send('save', k.path, 'PUT');
     if (!data) return;
-    setIp(splitUrl(data.url).ip);
-    setPort(splitUrl(data.url).port);
+    setIp(splitUrl(data.url, k.port).ip);
+    setPort(splitUrl(data.url, k.port).port);
     setPassword('');
-    if (data.url && data.webhook !== 'ok') {
+    if (kind === 'sms') {
+      setMsg({ ok: true, text: data.url ? 'Saved. This browser tab now sends SMS through this phone.' : 'Phone removed.' });
+    } else if (data.url && data.webhook !== 'ok') {
       setMsg({ ok: false, text: `Saved, but hang-ups on the phone won't end the softphone call: ${data.webhook}` });
     } else {
       setMsg({ ok: true, text: data.url ? 'Saved. Calls go out through your phone and are recorded there.' : 'Phone removed.' });
@@ -60,8 +111,22 @@ export default function CallgateSettings({ config, token, onSaved }) {
   };
 
   const check = async () => {
-    const data = await send('check', '/api/auth/me/callgate/check', 'POST');
+    const data = await send('check', `${k.path}/check`, 'POST');
     if (!data) return;
+    if (kind === 'sms') {
+      const sims = (data.sims || []).map((s) => `SIM ${s.slot}${s.carrier ? ` · ${s.carrier}` : ''} · ${s.number || 'number unknown'}${s.sending ? ' (sends)' : ''}`);
+      // Fill empty SIM number boxes with the numbers the phone reads off its SIMs (many SIMs don't store it).
+      const filled = [];
+      for (const s of data.sims || []) {
+        const n = simDigits(s.number);
+        if (n.length !== 11) continue;
+        if (s.slot === 1 && !sim1.trim()) { setSim1(n); filled.push('SIM 1'); }
+        if (s.slot === 2 && !sim2.trim()) { setSim2(n); filled.push('SIM 2'); }
+      }
+      const fill = filled.length ? `\nFilled in ${filled.join(' and ')} from the phone. Click Save to keep it.` : '';
+      setMsg({ ok: true, text: `SMS gateway reachable at ${data.url} and the login works.${sims.length ? `\n${sims.join('\n')}` : ''}${fill}` });
+      return;
+    }
     let recording = '';
     if (data.recordingReady === true) recording = ' Recording is ready.';
     else if (data.recordingReady === false) {
@@ -72,10 +137,8 @@ export default function CallgateSettings({ config, token, onSaved }) {
 
   return (
     <form className="softphone-callgate" onSubmit={save}>
-      <div className="softphone-callgate-title">Gateway phone</div>
-      <p className="softphone-callgate-hint">
-        Open the <b>Call Gateway</b> app on your phone: its screen shows the address, username and password to enter here.
-      </p>
+      <div className="softphone-callgate-title">{k.title}</div>
+      <p className="softphone-callgate-hint">{k.hint}</p>
       <div className="softphone-callgate-row">
         <label className="softphone-callgate-ip">
           Device IP
@@ -83,7 +146,7 @@ export default function CallgateSettings({ config, token, onSaved }) {
         </label>
         <label className="softphone-callgate-port">
           Port
-          <input className="softphone-input" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder="8084" />
+          <input className="softphone-input" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder={k.port} />
         </label>
       </div>
       {!portOk && <div className="softphone-sms-msg error">Port must be a number from 1 to 65535.</div>}
@@ -102,7 +165,24 @@ export default function CallgateSettings({ config, token, onSaved }) {
           autoComplete="new-password"
         />
       </label>
+      {kind === 'sms' && (
+        <div className="softphone-callgate-row">
+          <label className="softphone-callgate-sim">
+            SIM 1 number <span className="softphone-optional">(optional)</span>
+            <input className="softphone-input" value={sim1} onChange={(e) => setSim1(e.target.value)} placeholder="09XXXXXXXXX" inputMode="tel" maxLength={20} />
+          </label>
+          <label className="softphone-callgate-sim">
+            SIM 2 number <span className="softphone-optional">(optional)</span>
+            <input className="softphone-input" value={sim2} onChange={(e) => setSim2(e.target.value)} placeholder="09XXXXXXXXX" inputMode="tel" maxLength={20} />
+          </label>
+        </div>
+      )}
       <div className="softphone-callgate-actions">
+        {kind === 'sms' && (
+          <button className="btn btn-sm btn-secondary softphone-callgate-request" type="button" onClick={requestApproval} disabled={!!busy || !typedSims.length || covered}>
+            {busy === 'request' ? 'Requesting…' : !covered ? 'Request' : pending ? 'Requested' : 'Approved'}
+          </button>
+        )}
         <button className="btn btn-sm btn-secondary" type="button" onClick={check} disabled={!!busy || !ipTrim || !portOk}>
           {busy === 'check' ? 'Checking…' : 'Check device'}
         </button>

@@ -6,15 +6,19 @@ import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import ExtractReport from '../components/ExtractReport';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
+import SoftphoneSwitches from '../components/admin/SoftphoneSwitches';
 import UsersTab from '../components/admin/UsersTab';
 import AgentDistribution from '../components/admin/AgentDistribution';
 import DropdownsTab from '../components/admin/DropdownsTab';
+import SmsTemplatesTab from '../components/admin/SmsTemplatesTab';
+import SmsSettingsTab from '../components/admin/SmsSettingsTab';
 import CampaignsTab from '../components/admin/CampaignsTab';
 import ActivityTab from '../components/admin/ActivityTab';
+import SmsReport from '../components/admin/SmsReport';
 import LiveFloor from '../components/admin/LiveFloor';
 import DoNotCallSettings from '../components/admin/DoNotCallSettings';
 import { connectSocket } from '../lib/socket';
-import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3, ShieldOff } from 'lucide-react';
+import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3, ShieldOff, MessageSquare, ShieldCheck } from 'lucide-react';
 
 // Left menu, in groups.
 const TABS = [
@@ -22,8 +26,10 @@ const TABS = [
   { key: 'campaigns', label: 'Campaigns', icon: Megaphone, group: 'People', priv: 'manage_campaigns' },
   { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet, group: 'Data' },
   { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks, group: 'Data' },
+  { key: 'sms', label: 'SMS Templates', icon: MessageSquare, group: 'Data' },
   { key: 'calls', label: 'Call Settings', icon: Server, group: 'Calling' },
   { key: 'dnc', label: 'Do Not Call', icon: ShieldOff, group: 'Calling' },
+  { key: 'smssettings', label: 'SMS Settings', icon: ShieldCheck, group: 'Calling' },
   { key: 'live', label: 'Live Floor', icon: Radio, group: 'Calling', priv: 'view_reports' },
   { key: 'reports', label: 'Reports', icon: BarChart3, group: 'Insights', priv: 'view_reports' },
   { key: 'activity', label: 'Activity', icon: Activity, group: 'Insights', priv: 'view_reports' },
@@ -123,7 +129,7 @@ export default function AdminPanel() {
                     aria-current={activeTab === t.key ? 'page' : undefined}
                     onClick={() => setActiveTab(t.key)}
                   >
-                    <t.icon size={15} /> {t.label}
+                    {t.icon && <t.icon size={15} />} {t.label}
                   </button>
                 ))}
               </div>
@@ -161,9 +167,12 @@ export default function AdminPanel() {
           />
         )}
         {activeTab === 'dropdowns' && <DropdownsTab headers={headers} readOnly={!user.is_system_admin} />}
+        {activeTab === 'sms' && <SmsTemplatesTab headers={headers} />}
+        {activeTab === 'smssettings' && <SmsSettingsTab headers={headers} />}
         {activeTab === 'calls' && (
           <div className="admin-tab-body">
             <CallColumnsSettings headers={headers} readOnly={!user.is_system_admin} />
+            <SoftphoneSwitches headers={headers} readOnly={!user.is_system_admin} />
           </div>
         )}
         {activeTab === 'dnc' && (
@@ -178,6 +187,7 @@ export default function AdminPanel() {
               <h2>Reports</h2>
               <ExtractReport headers={headers} />
             </section>
+            <SmsReport headers={headers} />
           </div>
         )}
         {activeTab === 'activity' && <ActivityTab entries={liveActivity} spreadsheets={spreadsheets} users={users} headers={headers} onOpen={openSheet} />}

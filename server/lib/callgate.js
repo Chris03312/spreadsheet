@@ -96,4 +96,22 @@ async function checkCallgate(phone) {
   }
 }
 
-module.exports = { getCallgate, callgate, checkCallgate, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };
+// Gateway phones sit on the office network: only private IPv4 addresses, so the
+// server can't be pointed at itself (127.x) or at the internet through "Check device".
+const PRIVATE_IPV4 = /^(10\.\d+|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/;
+
+// "192.168.1.50" or "http://192.168.1.50:8084" -> "http://192.168.1.50:8084" (defaultPort when none).
+// null when blank (setting removed), false when it isn't a phone address on the office network.
+function cleanPhoneUrl(raw, defaultPort) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
+    if (u.username || u.password || u.pathname !== '/' || u.search || !PRIVATE_IPV4.test(u.hostname)) return false;
+    return `${u.protocol}//${u.hostname}:${u.port || defaultPort}`;
+  } catch (e) {
+    return false;
+  }
+}
+
+module.exports = { cleanPhoneUrl, getCallgate, callgate, checkCallgate, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };

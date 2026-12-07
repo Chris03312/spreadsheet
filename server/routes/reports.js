@@ -6,7 +6,7 @@ const path = require('path');
 const { Worker } = require('worker_threads');
 const rowOrder = require('../lib/rowOrder');
 const { headerKey, matchingTabs } = require('../lib/extract');
-const { getActiveCalls } = require('../softphone');
+const { callService } = require('../lib/internal');
 const { getSetting, setSetting } = require('../lib/settings');
 
 const router = express.Router();
@@ -139,7 +139,8 @@ router.put('/extract/presets', async (req, res) => {
 // Activity across all spreadsheets, newest first: cell changes (cell_history)
 // plus sheet events (activity_log: rows/columns inserted or deleted, tabs added,
 // renamed or deleted, versions restored, formatting, comments, create/duplicate).
-// GET ?user_id=&spreadsheet_id=&type=edit|reverted|sheet&q=<text>&before=<ISO time> → up to 100.
+// Plus calls (call_logs) and SMS blasts (sms_logs) in the same feed.
+// GET ?user_id=&spreadsheet_id=&type=sheets|edit|reverted|sheet|calls|sms&q=<text>&before=<ISO time> → up to 100.
 // q: matches the values, the detail, the tab or spreadsheet name, or the person.
 const ACTIVITY_PAGE = 100;
 router.get('/activity', async (req, res) => {
@@ -154,9 +155,14 @@ router.get('/activity', async (req, res) => {
   const like = (...cols) => `($4::text IS NULL OR ${cols.map((c) => `${c} ILIKE $4`).join(' OR ')})`;
   const escaped = q.replace(/[\\%_]/g, (m) => `\\${m}`); // % and _ typed are literal, not wildcards
   const params = [userId, spreadsheetId, before, q ? `%${escaped}%` : null];
+  const want = (kind) => !type || type === kind
+    || (type === 'sheets' && ['cell', 'event'].includes(kind))
+    || (kind === 'cell' && (type === 'edit' || type === 'reverted'))
+    || (kind === 'event' && type === 'sheet');
+  const none = { rows: [] };
   try {
-    const [cells, events] = await Promise.all([
-      type === 'sheet' ? { rows: [] } : pool.query(
+    const [cells, events, calls, sms] = await Promise.all([
+      !want('cell') ? none : pool.query(
         `SELECT 'cell' AS kind, h.id, h.spreadsheet_id, h.sheet_id, h.row_index, h.col_index, h.old_value, h.new_value, h.note, h.source, h.created_at,
                 sp.name AS spreadsheet, sh.name AS tab, u.username, u.full_name
          FROM cell_history h
@@ -168,7 +174,7 @@ router.get('/activity', async (req, res) => {
          ORDER BY h.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
         params
       ),
-      type === 'edit' || type === 'reverted' ? { rows: [] } : pool.query(
+      !want('event') ? none : pool.query(
         `SELECT 'event' AS kind, a.id, a.spreadsheet_id, a.action, a.detail, a.created_at,
                 sp.name AS spreadsheet, u.username, u.full_name
          FROM activity_log a
@@ -178,9 +184,32 @@ router.get('/activity', async (req, res) => {
          ORDER BY a.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
         params
       ),
+      !want('calls') ? none : pool.query(
+        `SELECT 'call' AS kind, c.id, c.spreadsheet_id, c.sheet_id, c.direction, c.phone_number, c.call_state, c.talk_duration, c.created_at,
+                sp.name AS spreadsheet, sh.name AS tab, u.username, u.full_name
+         FROM call_logs c
+         LEFT JOIN spreadsheets sp ON sp.id = c.spreadsheet_id
+         LEFT JOIN sheets sh ON sh.id = c.sheet_id
+         LEFT JOIN users u ON u.id = c.user_id
+         WHERE ${common('c')} AND ${like('c.phone_number', 'c.call_state', 'sh.name', 'sp.name', 'u.username', 'u.full_name')}
+         ORDER BY c.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
+        params
+      ),
+      !want('sms') ? none : pool.query(
+        `SELECT 'sms' AS kind, l.id, l.spreadsheet_id, l.sheet_id, l.message, l.total, l.sent, l.failed,
+                l.skipped_dnc + l.skipped_invalid AS skipped, l.stopped, l.sim_number, l.created_at,
+                sp.name AS spreadsheet, sh.name AS tab, u.username, u.full_name
+         FROM sms_logs l
+         LEFT JOIN spreadsheets sp ON sp.id = l.spreadsheet_id
+         LEFT JOIN sheets sh ON sh.id = l.sheet_id
+         LEFT JOIN users u ON u.id = l.user_id
+         WHERE ${common('l')} AND ${like('l.message', 'l.sim_number', 'sh.name', 'sp.name', 'u.username', 'u.full_name')}
+         ORDER BY l.created_at DESC LIMIT ${ACTIVITY_PAGE}`,
+        params
+      ),
     ]);
     // shortcut: events in the same millisecond as a page's last one can be skipped by "Show older"; fine for a feed.
-    const rows = [...(await rowOrder.withPositions(cells.rows)), ...events.rows] // cell rows as people see them
+    const rows = [...(await rowOrder.withPositions(cells.rows)), ...events.rows, ...calls.rows, ...sms.rows] // cell rows as people see them
       .sort((x, y) => new Date(y.created_at) - new Date(x.created_at))
       .slice(0, ACTIVITY_PAGE);
     res.json(rows);
@@ -191,24 +220,38 @@ router.get('/activity', async (req, res) => {
 });
 
 // Live floor: every agent plus today's totals and any call happening now.
+// ?date=YYYY-MM-DD shows that day's totals (default today, server time); SMS blasts are in Activity;
+// "today" starts over at midnight because every total is for one calendar day.
 router.get('/live', async (req, res) => {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') && !Number.isNaN(Date.parse(req.query.date)) ? req.query.date : null;
   try {
+    const { rows: [{ day, today }] } = await pool.query('SELECT COALESCE($1::date, CURRENT_DATE)::text AS day, CURRENT_DATE::text AS today', [date]);
+    // range=week: the 7 days ending on the day; otherwise that one day.
+    const week = req.query.range === 'week';
+    const { rows: [{ start }] } = await pool.query('SELECT ($1::date - $2::int)::text AS start', [day, week ? 6 : 0]);
     const { rows } = await pool.query(
       `SELECT u.id AS user_id, u.username, u.full_name, u.role,
               COUNT(cl.id)::int AS calls_today,
               COALESCE(SUM(CASE WHEN cl.call_state = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_today,
               COALESCE(SUM(cl.talk_duration), 0)::int AS talk_time_today,
               MAX(cl.ended_at) AS last_call,
+              (SELECT json_build_object('total', COALESCE(SUM(sl.total), 0), 'sent', COALESCE(SUM(sl.sent), 0),
+                                        'failed', COALESCE(SUM(sl.failed), 0), 'blasts', COUNT(*))
+                 FROM sms_logs sl WHERE sl.user_id = u.id AND sl.created_at >= $2::date AND sl.created_at < $1::date + 1) AS sms,
               ARRAY(SELECT c.name FROM campaign_agents ca JOIN campaigns c ON c.id = ca.campaign_id
                     WHERE ca.user_id = u.id ORDER BY c.name) AS campaigns
        FROM users u
        LEFT JOIN call_logs cl
-         ON cl.user_id = u.id AND cl.ended_at >= CURRENT_DATE
+         ON cl.user_id = u.id AND cl.ended_at >= $2::date AND cl.ended_at < $1::date + 1
        WHERE u.role = 'agent'
        GROUP BY u.id, u.username, u.full_name, u.role
-       ORDER BY u.username`
+       ORDER BY u.username`,
+      [day, start]
     );
-    const active = new Map(getActiveCalls().map((c) => [c.userId, c]));
+    // Live call status only makes sense for today's single day.
+    // Calls in progress come from the calls service; if it is restarting, everyone shows idle for a moment.
+    const live = day === today && !week ? await callService('/internal/active').catch(() => []) : [];
+    const active = new Map(live.map((c) => [c.userId, c]));
     const agents = rows.map((r) => {
       const call = active.get(r.user_id) || null;
       return {
@@ -219,12 +262,45 @@ router.get('/live', async (req, res) => {
     });
     res.json({
       generated_at: new Date().toISOString(),
+      date: day,
+      start,
+      range: week ? 'week' : 'day',
+      today,
       active_count: agents.filter((a) => a.status !== 'idle').length,
       agents,
     });
   } catch (err) {
     console.error('Error loading live floor:', err.message);
     res.status(500).json({ error: 'Failed to load live floor.' });
+  }
+});
+
+// SMS stats per campaign, spreadsheet, sheet, agent and sending number, for blasts
+// started from..to (YYYY-MM-DD, both optional), optionally one campaign.
+router.get('/sms', async (req, res) => {
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(v)) ? v : null);
+  const campaignId = /^\d+$/.test(req.query.campaignId || '') ? Number(req.query.campaignId) : null;
+  try {
+    const { rows } = await pool.query(
+      `SELECT COALESCE(c.name, '(no campaign)') AS campaign, COALESCE(s.name, '(no sheet open)') AS spreadsheet,
+              COALESCE(sh.name, '') AS sheet, COALESCE(NULLIF(u.full_name, ''), u.username, 'Deleted user') AS agent,
+              COALESCE(sl.sim_number, '') AS sim_number,
+              COUNT(*)::int AS blasts, SUM(sl.total)::int AS total, SUM(sl.sent)::int AS sent, SUM(sl.failed)::int AS failed
+       FROM sms_logs sl
+       LEFT JOIN campaigns c ON c.id = sl.campaign_id
+       LEFT JOIN spreadsheets s ON s.id = sl.spreadsheet_id
+       LEFT JOIN sheets sh ON sh.id = sl.sheet_id
+       LEFT JOIN users u ON u.id = sl.user_id
+       WHERE ($1::date IS NULL OR sl.created_at >= $1::date) AND ($2::date IS NULL OR sl.created_at < $2::date + 1)
+         AND ($3::int IS NULL OR sl.campaign_id = $3)
+       GROUP BY 1, 2, 3, 4, 5
+       ORDER BY 1, 2, 3, 4, 5`,
+      [day(req.query.from), day(req.query.to), campaignId]
+    );
+    res.json({ rows });
+  } catch (err) {
+    console.error('Error loading SMS report:', err.message);
+    res.status(500).json({ error: 'Failed to load the SMS report.' });
   }
 });
 

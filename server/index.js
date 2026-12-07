@@ -6,6 +6,7 @@ const express = require('express');
 const http = require('http');
 const https = require('https');
 const cors = require('cors');
+const { rateLimit } = require('./lib/rateLimit');
 const compression = require('compression');
 
 if (!process.env.JWT_SECRET) {
@@ -14,7 +15,7 @@ if (!process.env.JWT_SECRET) {
 }
 
 const { authenticate, requireRole } = require('./middleware/auth');
-const { startScheduler } = require('./scheduler');
+const { SMS_PORT, CALL_PORT, MAIN_INTERNAL_PORT, internalOnly, forward } = require('./lib/internal');
 const { startMonitor } = require('./monitor');
 const { startRetention } = require('./retention');
 const { createSocketServer } = require('./socket');
@@ -31,12 +32,40 @@ const server = tls ? https.createServer(tls, app) : http.createServer(app);
 // and other PCs on the same network can connect too.
 const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:3000').split(',').map((s) => s.trim());
 
+app.disable('x-powered-by');
 app.use(compression());
 app.use(cors({ origin: allowedOrigins }));
+// Basic hardening on every response: no MIME sniffing, no framing by other sites, no referrer leaks.
+// CSP: the page may only run its own scripts (blocks injected <script> and inline handlers),
+// talk to this server (and its socket), and play recordings fetched as blobs.
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:", "media-src 'self' blob:", "font-src 'self' data:", "connect-src 'self' ws: wss:",
+  "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'self'",
+].join('; ');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (tls) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
+// API rate limit per computer (RATE_LIMIT_PER_MIN, default 1200 = 20 a second). A browser tab
+// uses about 1 a second; this stops scripts hammering the server, not people working.
+app.use('/api', rateLimit({ perMinute: parseInt(process.env.RATE_LIMIT_PER_MIN, 10) || 1200 }));
 // JSON bodies are parsed on the main thread, which also answers everyone's
 // edits, so they are kept small. The one big body, a spreadsheet upload
 // (100k rows ≈ 40 MB), is skipped here and parsed in a worker thread instead
 // (routes/spreadsheets.js → lib/importJob.js).
+// SMS (sms-server.js) and calls (call-server.js) run in their own processes: their requests are
+// passed through untouched (before the JSON parser), so if one is down or restarting only it
+// answers 503; the rest carries on. Phones post call events and recordings to /api/callgate.
+const CALLS_DOWN = 'Calling is restarting or unavailable. Try again in a moment; spreadsheets and SMS still work.';
+app.use('/api/sms', forward(SMS_PORT, 'SMS is restarting or unavailable. Calls and spreadsheets still work; try SMS again in a moment.'));
+app.use('/api/callgate', forward(CALL_PORT, CALLS_DOWN));
+
 const jsonBody = express.json({ limit: '10mb' });
 app.use((req, res, next) => (req.path === '/api/spreadsheets/upload' ? next() : jsonBody(req, res, next)));
 
@@ -45,7 +74,6 @@ const io = createSocketServer(server, allowedOrigins);
 app.set('io', io);
 
 app.use('/api/auth', require('./routes/auth'));
-app.use('/api/callgate', require('./routes/callgate-webhook'));
 
 // Spreadsheet API. Order matters: /dropdowns is mounted before the routers
 // that match /:id.
@@ -97,10 +125,9 @@ server.listen(PORT, () => {
   if (!hasBuild) {
     console.warn('No client build found. Run "npm run build" to serve the app from this server.');
   }
-  // Callback dialing, monitor and retention. BACKGROUND_TASKS=off for a second
+  // Monitor and retention (callback dialing runs in call-server.js). BACKGROUND_TASKS=off for a second
   // copy of the server (the load test), so callbacks are never dialed twice.
   if (process.env.BACKGROUND_TASKS === 'off') return;
-  startScheduler();
   startMonitor();
   startRetention();
 });
@@ -112,9 +139,19 @@ server.listen(PORT, () => {
 const GATEWAY_HTTP_PORT = Number(process.env.GATEWAY_HTTP_PORT) || 0;
 if (GATEWAY_HTTP_PORT) {
   const gateway = express();
-  gateway.use(express.json({ limit: '1mb' }));
-  gateway.use('/api/callgate', require('./routes/callgate-webhook'));
+  gateway.use('/api/callgate', forward(CALL_PORT, CALLS_DOWN));
   http.createServer(gateway).listen(GATEWAY_HTTP_PORT, () => {
     console.log(`Gateway phones: http port ${GATEWAY_HTTP_PORT} (call events and recordings only)`);
   });
 }
+
+// Call events from the calls service (call-server.js) to the agent's browsers. This PC only.
+const internalApp = express();
+internalApp.use(express.json({ limit: '1mb' }));
+internalApp.post('/internal/emit', internalOnly, (req, res) => {
+  const { room, event, payload } = req.body || {};
+  if (!/^call:user:\d+$/.test(room || '') || typeof event !== 'string' || !event.startsWith('call:')) return res.status(400).end();
+  io.to(room).emit(event, payload);
+  res.status(204).end();
+});
+http.createServer(internalApp).listen(MAIN_INTERNAL_PORT, '127.0.0.1');

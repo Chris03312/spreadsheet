@@ -1,0 +1,562 @@
+// SMS through the agent's Call Gateway phone (its SMS page: own port and login)
+// and per-campaign SMS templates. Mounted at /api/sms behind `authenticate`.
+//
+// An agent can have several SMS phones; each softphone tab picks one and sends its id in the
+// X-Sms-Device header (none = the first). Phone routes below use that phone.
+//   GET /devices                    the agent's phones
+//   GET/PUT /me, POST /me/check     the picked phone's setup (softphone ⚙ → SMS setup), incl. optional SIM 1 / SIM 2 numbers;
+//                                   PUT /me {new: true} adds a phone, a blank url removes the picked one
+//   GET /today                      the agent's totals today, all phones (no phone call)
+//   GET /templates                  templates of the campaigns in the user's scope
+//   POST/PUT/DELETE /templates[/id] admins, any campaign
+//   GET /status                     the phone's SIMs and blast progress
+//   POST /blast {numbers, message, delaySec, spreadsheetId, sheetId}  one message to many numbers (DNC numbers skipped; 10 per user per hour)
+//   GET /blast, DELETE /blast       progress, stop
+//   GET /gate                       may the sending SIM send now? (its series, today's request)
+//   POST /requests {reason}         ask to send from a bad-series SIM today
+//   GET /requests, POST /requests/:id/decide {approve}   admins: today's requests
+//   GET/PUT /series {good, bad}     admins: the 4-digit SIM series lists
+const express = require('express');
+const pool = require('../db/pool');
+const { getSwitches, smsOn } = require('../lib/switches');
+const { requireRole } = require('../middleware/auth');
+const { cleanPhoneUrl } = require('../lib/callgate');
+const { encryptSecret, decryptSecret } = require('../lib/crypto');
+const { normalizePhone } = require('../lib/phone');
+
+const router = express.Router();
+const adminOnly = requireRole('admin');
+
+const SMS_PORT = 8086;
+const MAX_NUMBERS = 5000; // the phone's own limit per blast
+const MAX_MESSAGE = 1600; // ~10 SMS parts
+const ADDRESS_HELP = `Enter the phone address on the office network, e.g. 192.168.1.50 or http://192.168.1.50:${SMS_PORT}`;
+const NO_SETUP = 'Set up SMS first: softphone ⚙ → SMS setup.';
+
+// Per-user limits: blasts started, and phone checks (each check makes the server call an address).
+// shortcut: counted in memory, so a restart resets them; fine for one server process.
+const LIMITS = { blast: { max: 10, ms: 60 * 60 * 1000, what: 'blasts' }, check: { max: 30, ms: 10 * 60 * 1000, what: 'phone checks' } };
+const hits = new Map(); // `${kind}:${userId}` -> timestamps
+function limited(kind, userId) {
+  const { max, ms } = LIMITS[kind];
+  const key = `${kind}:${userId}`;
+  const now = Date.now();
+  const recent = (hits.get(key) || []).filter((t) => now - t < ms);
+  if (recent.length >= max) { hits.set(key, recent); return Math.ceil((ms - (now - recent[0])) / 60000); }
+  recent.push(now);
+  hits.set(key, recent);
+  return 0;
+}
+const tooMany = (kind, minutes) => Object.assign(
+  new Error(`Too many ${LIMITS[kind].what}. Try again in ${minutes} minute(s).`), { status: 429 });
+
+// ---- The phone ----
+
+// The phone the request picked (X-Sms-Device), else the agent's first; only the agent's own.
+const pickedDevice = (req) => (/^\d+$/.test(req.get('x-sms-device') || '') ? Number(req.get('x-sms-device')) : null);
+async function deviceRow(userId, deviceId) {
+  const { rows } = await pool.query(
+    `SELECT id, url, username, password, sim1, sim2 FROM sms_devices
+     WHERE user_id = $1 AND ($2::int IS NULL OR id = $2) ORDER BY id LIMIT 1`, [userId, deviceId]);
+  return rows[0] || null;
+}
+async function myPhone(req) {
+  const d = await deviceRow(req.user.id, pickedDevice(req));
+  return d && { id: d.id, url: d.url, user: d.username, password: decryptSecret(d.password), sim1: d.sim1, sim2: d.sim2 };
+}
+
+// Calls the phone's SMS API; returns its JSON (null when empty). Throws with a
+// message an agent can act on, the phone's own one when it gives one.
+async function phoneApi(phone, method, path, body) {
+  let res;
+  try {
+    res = await fetch(`${phone.url}/api/v1${path}`, {
+      method,
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    throw Object.assign(new Error(`Cannot reach the phone's SMS gateway at ${phone.url}. Is SMS gateway switched on in the Call Gateway app, and is the phone on the office Wi-Fi?`), { status: 502 });
+  }
+  const data = await res.json().catch(() => null);
+  if (res.status === 401) throw Object.assign(new Error('The phone rejected the SMS username/password. Use the ones on the app\'s SMS page.'), { status: 502 });
+  if (res.status === 409) throw Object.assign(new Error('A blast is already sending from this phone (maybe from another tab). Cancel it first or wait for it to finish.'), { status: 409 });
+  if (!res.ok) throw Object.assign(new Error((data && data.message) || `The phone answered with an error (HTTP ${res.status}).`), { status: 502 });
+  return data;
+}
+
+// Runs a route that talks to the agent's phone.
+const withPhone = (fn) => async (req, res) => {
+  try {
+    const phone = await myPhone(req);
+    if (!phone) return res.status(400).json({ error: NO_SETUP });
+    res.json(await fn(phone, req));
+  } catch (err) {
+    if (!err.status) console.error('SMS error:', err);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Server error.' });
+  }
+};
+
+// ---- SMS setup (password never sent back; blank keeps the saved one) ----
+
+const setupOut = (d) => ({
+  id: (d && d.id) || null, url: (d && d.url) || '', username: (d && d.username) || '', hasPassword: !!(d && d.password),
+  sim1: (d && d.sim1) || '', sim2: (d && d.sim2) || '',
+});
+// A SIM number as typed, as 09XXXXXXXXX; blank = none. false = not a PH mobile.
+function cleanSim(v) {
+  if (!String(v ?? '').trim()) return null;
+  const n = normalizePhone(v);
+  return n && n.length === 11 ? n : false;
+}
+
+// ---- SIM series ----
+
+// 'good' | 'bad' | null (unlisted, or not a PH mobile) for a SIM number.
+async function seriesOf(number) {
+  const n = normalizePhone(number);
+  if (!n || n.length !== 11) return null;
+  const { rows } = await pool.query('SELECT kind FROM sms_series WHERE prefix = $1', [n.slice(0, 4)]);
+  return rows[0] ? rows[0].kind : null;
+}
+
+// May this SIM number send for the user now? { ok, number, kind, request, message }.
+// noSim: the phone answered with no SIM card at all (nothing could be sent anyway).
+async function gateFor(userId, number, noSim = false) {
+  const n = number ? normalizePhone(number) : null;
+  if (!n && noSim) return { ok: false, number: null, kind: null, request: null, message: "The phone has no SIM card (or can't read it). Put a SIM in the phone, then try again." };
+  if (!n) return { ok: false, number: null, kind: null, request: null, message: "Can't tell which SIM sends. Pick the sending SIM in the Call Gateway app's SMS Settings, or save just that SIM's number in ⚙ → SMS setup." };
+  const kind = await seriesOf(n);
+  const { rows } = await pool.query(
+    `SELECT id, status, reason, created_at, decided_at FROM sms_requests
+     WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = CURRENT_DATE ORDER BY id DESC LIMIT 1`, [userId, n]);
+  const request = rows[0] || null;
+  const series = n.slice(0, 4);
+  if (kind === 'good') return { ok: true, number: n, kind, request: null, message: '' };
+  if (kind === 'bad') {
+    const ok = !!request && request.status === 'approved';
+    return { ok, number: n, kind, request, message: ok ? '' : `SIM ${n} is a restricted series (${series}). Request approval from an admin to send from it today.` };
+  }
+  return { ok: false, number: n, kind: null, request: null, message: `SIM ${n}: series ${series} isn't allowed to send SMS. Ask an admin to add it in SMS Settings.` };
+}
+
+router.get('/me', async (req, res) => {
+  try {
+    res.json(setupOut(await deviceRow(req.user.id, pickedDevice(req))));
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.get('/devices', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT id, url, username, password, sim1, sim2 FROM sms_devices WHERE user_id = $1 ORDER BY id', [req.user.id]);
+    res.json({ devices: rows.map(setupOut) });
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Body: { url, username, password, sim1, sim2, new }. Saves the picked phone (or adds one:
+// new, or none yet). A blank url removes the picked phone.
+router.put('/me', async (req, res) => {
+  const url = cleanPhoneUrl(req.body.url, SMS_PORT);
+  if (url === false) return res.status(400).json({ error: ADDRESS_HELP });
+  const sim1 = cleanSim(req.body.sim1);
+  const sim2 = cleanSim(req.body.sim2);
+  if (sim1 === false || sim2 === false) return res.status(400).json({ error: 'A SIM number is a mobile number, e.g. 09171234567 (leave it blank if there is no SIM).' });
+  for (const [label, n] of [['SIM 1', sim1], ['SIM 2', sim2]]) {
+    if (n && !(await seriesOf(n))) return res.status(400).json({ error: `${label}: series ${n.slice(0, 4)} isn't allowed to send SMS. Ask an admin to add it in SMS Settings.` });
+  }
+  const username = String(req.body.username ?? '').trim().slice(0, 100) || null;
+  const plain = String(req.body.password ?? '').slice(0, 200);
+  try {
+    const current = req.body.new === true ? null : await deviceRow(req.user.id, pickedDevice(req));
+    if (url === null) {
+      if (current) await pool.query('DELETE FROM sms_devices WHERE id = $1', [current.id]);
+      return res.json(setupOut(null));
+    }
+    const pw = plain ? encryptSecret(plain) : null;
+    const { rows } = current
+      ? await pool.query(
+        `UPDATE sms_devices SET url = $2, username = $3, password = COALESCE($4, password), sim1 = $5, sim2 = $6
+         WHERE id = $1 RETURNING *`, [current.id, url, username, pw, sim1, sim2])
+      : await pool.query(
+        `INSERT INTO sms_devices (user_id, url, username, password, sim1, sim2) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [req.user.id, url, username, pw, sim1, sim2]);
+    res.json(setupOut(rows[0]));
+  } catch (err) {
+    console.error('Save SMS setup error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Checks the form's (unsaved) values; blank password = the saved one. Returns the SIMs.
+// Office-network addresses only (cleanPhoneUrl), and rate-limited per user.
+router.post('/me/check', async (req, res) => {
+  const url = cleanPhoneUrl(req.body.url, SMS_PORT);
+  if (!url) return res.status(400).json({ error: ADDRESS_HELP });
+  try {
+    const wait = limited('check', req.user.id);
+    if (wait) throw tooMany('check', wait);
+    let password = String(req.body.password ?? '');
+    if (!password && req.body.new !== true) password = decryptSecret((await deviceRow(req.user.id, pickedDevice(req)) || {}).password);
+    const status = await phoneApi({ url, user: String(req.body.username ?? '').trim(), password }, 'GET', '/status');
+    res.json({ ok: true, url, sims: (status && status.sims) || [] });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Server error.' });
+  }
+});
+
+// The user's SMS totals for today (server's day): the softphone's Total / Sent / Failed cards, reset at midnight.
+async function todayTotals(userId) {
+  const { rows } = await pool.query(
+    `SELECT COALESCE(SUM(total), 0)::int AS total, COALESCE(SUM(sent), 0)::int AS sent, COALESCE(SUM(failed), 0)::int AS failed
+     FROM sms_logs WHERE user_id = $1 AND created_at >= CURRENT_DATE`, [userId]);
+  return rows[0];
+}
+const withToday = async (userId, p) => ({ ...(p || {}), today: await todayTotals(userId) });
+
+// Cheap (no phone call): every open tab polls it so its counts move while another tab sends.
+router.get('/today', async (req, res) => {
+  try {
+    res.json(await todayTotals(req.user.id));
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.get('/status', withPhone(async (phone, req) => withToday(req.user.id, await phoneApi(phone, 'GET', '/status'))));
+
+// ---- Blast ----
+
+router.post('/blast', withPhone(async (phone, req) => {
+  if (!smsOn(await getSwitches())) throw Object.assign(new Error('SMS is turned off by an admin.'), { status: 403 });
+  const message = String(req.body.message ?? '');
+  if (!message.trim()) throw Object.assign(new Error('Type a message.'), { status: 400 });
+  // Seconds between texts, chosen in the softphone: 3 to 10.
+  const delaySec = req.body.delaySec === undefined ? 3 : Number(req.body.delaySec);
+  if (!Number.isInteger(delaySec) || delaySec < 3 || delaySec > 10) throw Object.assign(new Error('Delay must be 3 to 10 seconds.'), { status: 400 });
+  if (message.length > MAX_MESSAGE) throw Object.assign(new Error(`The message is too long (at most ${MAX_MESSAGE} characters).`), { status: 400 });
+  const raw = Array.isArray(req.body.numbers) ? req.body.numbers : [];
+  // PH mobiles only (09XXXXXXXXX), each once.
+  const numbers = [...new Set(raw.map(normalizePhone).filter((n) => n && n.length === 11))];
+  const invalid = raw.length - numbers.length;
+  if (!numbers.length) throw Object.assign(new Error('Add at least one mobile number (09XXXXXXXXX).'), { status: 400 });
+  if (numbers.length > MAX_NUMBERS) throw Object.assign(new Error(`At most ${MAX_NUMBERS} numbers per blast.`), { status: 400 });
+  const wait = limited('blast', req.user.id);
+  if (wait) throw tooMany('blast', wait);
+  const { rows } = await pool.query('SELECT phone FROM do_not_call WHERE phone = ANY($1)', [numbers]);
+  const dnc = new Set(rows.map((r) => r.phone));
+  const sendTo = numbers.filter((n) => !dnc.has(n));
+  if (!sendTo.length) throw Object.assign(new Error('Every number is on the do-not-call list.'), { status: 400 });
+  const from = await sendingNumber(phone);
+  const gate = await gateFor(req.user.id, from, phone.noSim);
+  if (!gate.ok) throw Object.assign(new Error(gate.message), { status: 403 });
+  const progress = await phoneApi(phone, 'POST', '/messages', { phoneNumbers: sendTo, message, delaySec });
+  console.log(`SMS blast by ${req.user.username}: ${sendTo.length} numbers (${dnc.size} do-not-call, ${invalid} invalid or repeated skipped)`);
+  // The sheet open in the softphone, if it exists; its campaign is kept as it is now.
+  const sheetId = Number.isInteger(req.body.sheetId) ? req.body.sheetId : null;
+  const spreadsheetId = Number.isInteger(req.body.spreadsheetId) ? req.body.spreadsheetId : null;
+  await pool.query(
+    `INSERT INTO sms_logs (user_id, message, total, skipped_dnc, skipped_invalid, sim_number, spreadsheet_id, sheet_id, campaign_id, device_id)
+     SELECT $1, $2, $3, $4, $5, $6, s.id, sh.id, s.campaign_id, $9
+     FROM (SELECT 1) one
+     LEFT JOIN spreadsheets s ON s.id = $7
+     LEFT JOIN sheets sh ON sh.id = $8 AND sh.spreadsheet_id = s.id`,
+    [req.user.id, message, sendTo.length, dnc.size, invalid, from, spreadsheetId, sheetId, phone.id]
+  );
+  return withToday(req.user.id, { ...progress, skippedDnc: dnc.size, skippedInvalid: invalid });
+}));
+
+// The number the blast goes out from: the agent's saved number for the SIM the phone sends
+// from, else the number the phone reads, else the saved SIM 1 number, else SIM 2. null if none.
+async function sendingNumber(phone) {
+  const { sim1, sim2 } = phone;
+  let sim = null;
+  try {
+    const status = await phoneApi(phone, 'GET', '/status');
+    const sims = (status && status.sims) || [];
+    phone.noSim = sims.length === 0; // read by gateFor's message
+    sim = sims.find((s) => s.sending) || (sims.length === 1 ? sims[0] : null);
+  } catch { /* the blast itself reports an unreachable phone */ }
+  const typed = sim && sim.slot === 2 ? sim2 : sim && sim.slot === 1 ? sim1 : null;
+  return typed || (sim && sim.number) || sim1 || sim2 || null;
+}
+
+router.get('/gate', withPhone(async (phone, req) => gateFor(req.user.id, await sendingNumber(phone), phone.noSim)));
+
+// ---- Requests to send from a bad-series SIM (approved for that SIM until midnight) ----
+
+// One request for the typed SIM 1 / SIM 2 together (the phone needn't be saved yet).
+router.post('/requests', async (req, res) => {
+  try {
+    const nums = [];
+    for (const [label, v] of [['SIM 1', req.body.sim1], ['SIM 2', req.body.sim2]]) {
+      const n = cleanSim(v);
+      if (n === false) return res.status(400).json({ error: `${label}: enter an 11-digit mobile number (09XXXXXXXXX).` });
+      if (n && !nums.includes(n)) nums.push(n);
+    }
+    if (!nums.length) return res.status(400).json({ error: 'Enter a SIM number first.' });
+    const kinds = await Promise.all(nums.map(seriesOf));
+    // Unlisted series may be asked about too: the admin sees "unknown series" and can add it.
+    if (kinds.every((k) => k === 'good')) return res.status(400).json({ error: 'These SIMs can send without approval.' });
+    // Already asked (or approved) today for these numbers: keep that request.
+    const { rows: open } = await pool.query(
+      `SELECT id, sim_number, sim_number2, status FROM sms_requests
+       WHERE user_id = $1 AND day = CURRENT_DATE AND status NOT IN ('rejected', 'revoked') AND $2::text[] <@ ARRAY[sim_number, sim_number2]::text[]
+       ORDER BY id DESC LIMIT 1`, [req.user.id, nums]);
+    if (open[0]) return res.json({ request: open[0] });
+    const reason = String(req.body.reason ?? '').trim().slice(0, 500) || null;
+    const { rows } = await pool.query(
+      `INSERT INTO sms_requests (user_id, sim_number, sim_number2, reason) VALUES ($1, $2, $3, $4)
+       RETURNING id, sim_number, sim_number2, status`, [req.user.id, nums[0], nums[1] || null, reason]);
+    console.log(`SMS request by ${req.user.username} for SIM ${nums.join(' / ')}`);
+    res.json({ request: rows[0] });
+  } catch (err) {
+    console.error('SMS request error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The agent's latest request today (the Request button's state).
+router.get('/requests/mine', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, sim_number, sim_number2, status FROM sms_requests
+       WHERE user_id = $1 AND day = CURRENT_DATE ORDER BY id DESC LIMIT 1`, [req.user.id]);
+    res.json({ request: rows[0] || null });
+  } catch (err) {
+    console.error('SMS request error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.get('/requests', adminOnly, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT r.id, r.sim_number, r.sim_number2, r.reason, r.status, r.created_at, r.decided_at,
+              COALESCE(NULLIF(u.full_name, ''), u.username) AS agent,
+              COALESCE(NULLIF(d.full_name, ''), d.username) AS decided_by,
+              s1.kind AS kind1, s2.kind AS kind2
+       FROM sms_requests r JOIN users u ON u.id = r.user_id LEFT JOIN users d ON d.id = r.decided_by
+       LEFT JOIN sms_series s1 ON s1.prefix = LEFT(r.sim_number, 4)
+       LEFT JOIN sms_series s2 ON s2.prefix = LEFT(r.sim_number2, 4)
+       WHERE r.day = CURRENT_DATE ORDER BY (r.status = 'pending') DESC, r.id DESC`);
+    res.json({ requests: rows });
+  } catch (err) {
+    console.error('List SMS requests error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.post('/requests/:id/decide', adminOnly, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `UPDATE sms_requests SET status = $2, decided_by = $3, decided_at = NOW()
+       WHERE id = $1 AND status = 'pending' AND day = CURRENT_DATE RETURNING id, status`,
+      [Number(req.params.id) || 0, req.body.approve === true ? 'approved' : 'rejected', req.user.id]);
+    if (!rows[0]) return res.status(409).json({ error: 'This request was already decided or is from another day.' });
+    res.json(rows[0]);
+  } catch (err) {
+    console.error('Decide SMS request error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Takes back today's approval: the SIMs can't start new blasts until approved again.
+router.post('/requests/:id/revoke', adminOnly, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `UPDATE sms_requests SET status = 'revoked', decided_by = $2, decided_at = NOW()
+       WHERE id = $1 AND status = 'approved' AND day = CURRENT_DATE RETURNING id, status, user_id, sim_number, sim_number2`,
+      [Number(req.params.id) || 0, req.user.id]);
+    if (!rows[0]) return res.status(409).json({ error: 'Only an approval from today can be revoked.' });
+    // The agent's blasts sending from those SIMs stop too: logged with that number, or from a phone that has it saved.
+    await stopBlasts('l.user_id = $1 AND (l.sim_number IN ($2, $3) OR d.sim1 IN ($2, $3) OR d.sim2 IN ($2, $3))', [rows[0].user_id, rows[0].sim_number, rows[0].sim_number2 || rows[0].sim_number]);
+    console.log(`SMS request ${rows[0].id} revoked by ${req.user.username}`);
+    res.json({ id: rows[0].id, status: rows[0].status });
+  } catch (err) {
+    console.error('Revoke SMS request error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// ---- SIM series lists ----
+
+router.get('/series', adminOnly, async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT prefix, kind FROM sms_series ORDER BY prefix');
+    res.json({ good: rows.filter((r) => r.kind === 'good').map((r) => r.prefix), bad: rows.filter((r) => r.kind === 'bad').map((r) => r.prefix) });
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Body: { good: ['0917', ...], bad: [...] } replaces both lists.
+router.put('/series', adminOnly, async (req, res) => {
+  const list = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))];
+  const good = list(req.body.good);
+  const bad = list(req.body.bad);
+  const wrong = [...good, ...bad].find((p) => !/^09\d{2}$/.test(p));
+  if (wrong) return res.status(400).json({ error: `"${wrong}" isn't a series: use the first 4 digits, e.g. 0917.` });
+  const both = good.find((p) => bad.includes(p));
+  if (both) return res.status(400).json({ error: `${both} is in both lists. Keep it in one.` });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('DELETE FROM sms_series');
+    await client.query(
+      `INSERT INTO sms_series (prefix, kind) SELECT p, k FROM unnest($1::text[], $2::text[]) AS t(p, k)`,
+      [[...good, ...bad], [...good.map(() => 'good'), ...bad.map(() => 'bad')]]);
+    await client.query('COMMIT');
+    res.json({ good: good.sort(), bad: bad.sort() });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Save SMS series error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  } finally {
+    client.release();
+  }
+});
+
+// Copies the phone's progress onto the user's latest blast log.
+// shortcut: counts update only while the agent's SMS tab polls; a blast left running with the tab closed keeps its last counts.
+async function logProgress(userId, deviceId, p, stopped = false) {
+  if (!p || !p.total) return p;
+  await pool.query(
+    `UPDATE sms_logs SET sent = $2, failed = $3, stopped = stopped OR $4
+     WHERE id = (SELECT id FROM sms_logs WHERE user_id = $1 AND device_id = $6 ORDER BY id DESC LIMIT 1) AND total = $5`,
+    [userId, p.sent || 0, p.failed || 0, stopped, p.total, deviceId]
+  );
+  return p;
+}
+
+// Stops blasts that may still be sending (best effort, each phone at most 10s).
+// No filter: every blast (admin turned SMS off). Else only those matching `where` on sms_logs l ($1, $2… = params).
+async function stopBlasts(where = 'true', params = []) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT d.id, d.url, d.username, d.password FROM sms_logs l JOIN sms_devices d ON d.id = l.device_id
+     WHERE l.created_at > NOW() - INTERVAL '12 hours' AND NOT l.stopped AND l.sent + l.failed < l.total AND (${where})`, params);
+  await Promise.all(rows.map(async (d) => {
+    const phone = { id: d.id, url: d.url, user: d.username, password: decryptSecret(d.password) };
+    try {
+      await phoneApi(phone, 'DELETE', '/messages');
+      await pool.query(
+        `UPDATE sms_logs SET stopped = true WHERE device_id = $1 AND NOT stopped AND sent + failed < total
+         AND created_at > NOW() - INTERVAL '12 hours'`, [d.id]);
+    } catch (err) {
+      console.error(`Stop blast on ${d.url} failed:`, err.message);
+    }
+  }));
+}
+router.stopAllBlasts = () => stopBlasts();
+
+router.get('/blast', withPhone(async (phone, req) => withToday(req.user.id, await logProgress(req.user.id, phone.id, await phoneApi(phone, 'GET', '/messages')))));
+router.delete('/blast', withPhone(async (phone, req) => {
+  await phoneApi(phone, 'DELETE', '/messages');
+  return withToday(req.user.id, await logProgress(req.user.id, phone.id, await phoneApi(phone, 'GET', '/messages'), true));
+}));
+
+// ---- Templates ----
+
+// Campaigns whose templates the user sees: admins every campaign (admins aren't
+// assigned to campaigns), agents the ones they're assigned to.
+async function scopeCampaigns(user) {
+  const all = user.role === 'admin';
+  const { rows } = await pool.query(
+    `SELECT c.id, c.name FROM campaigns c
+     WHERE $1 OR EXISTS (SELECT 1 FROM campaign_agents ca WHERE ca.campaign_id = c.id AND ca.user_id = $2)
+     ORDER BY lower(c.name)`,
+    [all, user.id]
+  );
+  return rows;
+}
+
+const TEMPLATE_COLS = `t.id, t.campaign_id, t.name, t.body, t.updated_at,
+  COALESCE(NULLIF(u.full_name, ''), u.username) AS created_by_name`;
+
+router.get('/templates', async (req, res) => {
+  try {
+    const campaigns = await scopeCampaigns(req.user);
+    const { rows } = await pool.query(
+      `SELECT ${TEMPLATE_COLS} FROM sms_templates t LEFT JOIN users u ON u.id = t.created_by
+       WHERE t.campaign_id = ANY($1) ORDER BY lower(t.name)`,
+      [campaigns.map((c) => c.id)]
+    );
+    res.json({ campaigns, templates: rows, canEdit: req.user.role === 'admin' });
+  } catch (err) {
+    console.error('List SMS templates error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Validated { campaign_id, name, body } in the user's scope, or sends the error and returns null.
+async function templateInput(req, res) {
+  const campaignId = Number(req.body.campaign_id);
+  const name = String(req.body.name ?? '').trim().slice(0, 100);
+  const body = String(req.body.body ?? '').trim();
+  if (!name || !body) { res.status(400).json({ error: 'A template needs a name and a message.' }); return null; }
+  if (body.length > MAX_MESSAGE) { res.status(400).json({ error: `The message is too long (at most ${MAX_MESSAGE} characters).` }); return null; }
+  if (!(await scopeCampaigns(req.user)).some((c) => c.id === campaignId)) {
+    res.status(400).json({ error: 'Pick a campaign that exists.' });
+    return null;
+  }
+  return { campaignId, name, body };
+}
+
+const templateRow = async (id) => (await pool.query(
+  `SELECT ${TEMPLATE_COLS} FROM sms_templates t LEFT JOIN users u ON u.id = t.created_by WHERE t.id = $1`, [id])).rows[0];
+
+router.post('/templates', adminOnly, async (req, res) => {
+  try {
+    const t = await templateInput(req, res);
+    if (!t) return;
+    const { rows } = await pool.query(
+      'INSERT INTO sms_templates (campaign_id, name, body, created_by) VALUES ($1, $2, $3, $4) RETURNING id',
+      [t.campaignId, t.name, t.body, req.user.id]
+    );
+    res.status(201).json(await templateRow(rows[0].id));
+  } catch (err) {
+    console.error('Add SMS template error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The template exists (admins manage every campaign's templates).
+async function ownTemplate(req, res) {
+  const { rows } = await pool.query('SELECT campaign_id FROM sms_templates WHERE id = $1', [Number(req.params.id) || 0]);
+  if (!rows[0]) { res.status(404).json({ error: 'Template not found.' }); return false; }
+  return true;
+}
+
+router.put('/templates/:id', adminOnly, async (req, res) => {
+  try {
+    if (!(await ownTemplate(req, res))) return;
+    const t = await templateInput(req, res);
+    if (!t) return;
+    await pool.query('UPDATE sms_templates SET campaign_id = $1, name = $2, body = $3, updated_at = NOW() WHERE id = $4',
+      [t.campaignId, t.name, t.body, req.params.id]);
+    res.json(await templateRow(req.params.id));
+  } catch (err) {
+    console.error('Edit SMS template error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.delete('/templates/:id', adminOnly, async (req, res) => {
+  try {
+    if (!(await ownTemplate(req, res))) return;
+    await pool.query('DELETE FROM sms_templates WHERE id = $1', [req.params.id]);
+    res.status(204).end();
+  } catch (err) {
+    console.error('Delete SMS template error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+module.exports = router;

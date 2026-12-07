@@ -26,14 +26,25 @@ export function SoftphoneHost({ children }) {
     setSocket(s);
     return () => { s.disconnect(); setSocket(null); };
   }, [token]);
+  // Admin on/off switches (Admin → Call settings), pushed live to every browser.
+  const [switches, setSwitches] = useState({ softphone: true, calls: true, sms: true });
+  useEffect(() => {
+    if (!token || !socket) return undefined;
+    fetch('/api/settings/softphone-switches', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null)).then((s) => { if (s) setSwitches(s); }).catch(() => {});
+    socket.on('softphone-switches', setSwitches);
+    return () => socket.off('softphone-switches', setSwitches);
+  }, [token, socket]);
+  const callsOn = switches.softphone && switches.calls;
+  const smsOn = switches.softphone && switches.sms;
 
   return (
     <SheetPropsContext.Provider value={setSheetProps}>
       <DockContext.Provider value={setPageDock}>
         {children}
-        {user && token && !user.must_change_password && !onLogin && (
+        {user && token && !user.must_change_password && !onLogin && (callsOn || smsOn) && (
           // A sheet docks it in its toolbar; other pages in their header.
-          <Softphone dockEl={{ current: pageDock }} {...(sheetProps || {})} socket={socket} token={token} />
+          <Softphone dockEl={{ current: pageDock }} {...(sheetProps || {})} socket={socket} token={token} callsOn={callsOn} smsOn={smsOn} />
         )}
       </DockContext.Provider>
     </SheetPropsContext.Provider>

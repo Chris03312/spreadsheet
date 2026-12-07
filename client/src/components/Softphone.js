@@ -2,11 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Phone, PhoneOff, Clock, User, ChevronLeft,
-  Minimize2, Maximize2, History, Settings, ListOrdered,
+  Minimize2, Maximize2, History, Settings, ListOrdered, MessageSquare,
 } from 'lucide-react';
 import useDraggablePanel from '../hooks/useDraggablePanel';
 import Dialpad from './softphone/Dialpad';
 import CallgateSettings from './softphone/CallgateSettings';
+import SmsPhones from './softphone/SmsPhones';
+import SmsTab from './softphone/SmsTab';
 import CallHistory from './CallHistory';
 import { callResultFor, isCompletePtp, PTP_FILL } from '../lib/callResult';
 import { formatDuration, clockTime, sheetDate, isoDate } from '../lib/format';
@@ -55,8 +57,17 @@ function claimInboundLog(startedAt) {
   return true;
 }
 
+// After a pick in the softphone, hand the keyboard back to the sheet: focus left on a
+// dropdown would keep the arrow keys changing it instead of moving between cells.
+function backToSheet() {
+  const grid = document.querySelector('[data-testid="data-grid-canvas"]');
+  if (grid) grid.focus({ preventScroll: true });
+  else if (document.activeElement) document.activeElement.blur();
+}
+
 export default function Softphone({
   socket, spreadsheetId, sheetId, token,
+  callsOn = true, smsOn = true, // admin switches: off hides that part
   selectedRow, phoneNumber: phoneNumberProp, prefillNumber, dialRequest, dockEl, headerByColRef, headerTextRef, dropdowns = {}, callColumns = {},
   onSaveTimeToCell, onSaveCells, onFillRow, onCallEnded,
   resolveRow,           // (number, pickedRow) -> the row holding that number, or null
@@ -102,7 +113,7 @@ export default function Softphone({
   // right (the sheet narrows, nothing hides behind it); its History opens as a
   // drawer on the softphone's left edge.
   const docked = !!spreadsheetId && !minimized;
-  const historyDocked = docked && historyOpen;
+  const historyDocked = docked && historyOpen && callsOn;
   useEffect(() => {
     document.body.classList.toggle('softphone-docked', docked);
     document.body.classList.toggle('softphone-history-docked', historyDocked);
@@ -122,6 +133,16 @@ export default function Softphone({
   // The agent's gateway phone ({ url, username, hasPassword }); null while loading.
   const [callgate, setCallgate] = useState(null);
   const phoneReady = !!(callgate && callgate.url);
+  // Settings view: 'call' or 'sms' setup; the SMS login is loaded when its form opens.
+  const [setupKind, setSetupKind] = useState('call');
+  // An admin turned calls or SMS off: leave the hidden tab / setup for one still on.
+  useEffect(() => {
+    if (!callsOn && ['queue', 'dialer', 'history'].includes(tab)) setTab('sms');
+    if (!smsOn && tab === 'sms') setTab('queue');
+    if (!callsOn && setupKind === 'call') setSetupKind('sms');
+    if (!smsOn && setupKind === 'sms') setSetupKind('call');
+  }, [callsOn, smsOn, tab, setupKind]);
+  const [smsVersion, setSmsVersion] = useState(0); // remounts the SMS tab after its setup is saved
 
   // Facts about the current/last call, read by socket handlers. `row` is the
   // grid row the call belongs to — captured at dial so auto-filled times land
@@ -199,8 +220,6 @@ export default function Softphone({
   // Same, for a row whose call has already ended (the result step).
   const fillRow = (link, row, field, value) => writeRow(link, row, cellsFor(link, field, value));
   const hasOutcomeColumn = (callColumns.outcome || []).length > 0;
-  const outcomeOptionsRef = useRef(outcomeOptions);
-  outcomeOptionsRef.current = outcomeOptions;
 
   // The end-of-call form: the admin's wrap-up column names (Admin → Call
   // Settings), matched to this tab's headers. A column with a Dropdowns list
@@ -306,9 +325,8 @@ export default function Softphone({
       if (fromRow && (link.fields.length > 0 || link.hasOutcome)) {
         // The result step: the queue moves on once the agent saves the form.
         setWrapUp({ row, number: call.current.number, talk, link });
-        // Not answered: pre-pick "No Answer" (if the list has it), one click to save.
-        const required = link.fields.find((f) => f.isOutcome);
-        setResult(talk > 0 ? '' : ((required ? required.options : outcomeOptionsRef.current).find((o) => /no[\s_]*answer/i.test(o)) || ''));
+        setResult(''); // the agent always picks the result
+
         setFieldValues({});
         setCallbackAt(null);
         setTab('dialer');
@@ -474,6 +492,7 @@ export default function Softphone({
     }
     const done = wrapUp;
     setWrapUp(null);
+    backToSheet();
     setNotes('');
     setFieldValues({});
     if (isOpenSheet(link) && onCallEndedRef.current) onCallEndedRef.current({ row: done.row, direction: 'outbound', talkDuration: done.talk, outcome: result, dialNext });
@@ -518,9 +537,10 @@ export default function Softphone({
   }
 
   const tabs = [
-    ['queue', <><ListOrdered size={13} /> Queue{children && queueCount > 0 && <span className="softphone-tab-count" title={`${queueCount.toLocaleString()} uncalled`}>{queueCount >= 10000 ? `${Math.round(queueCount / 1000)}k` : queueCount.toLocaleString()}</span>}</>],
-    ['dialer', <><Phone size={13} /> {dialerTabLabel}</>],
-    ['history', <><History size={13} /> History</>],
+    ...(callsOn ? [['queue', <><ListOrdered size={13} /> Queue{children && queueCount > 0 && <span className="softphone-tab-count" title={`${queueCount.toLocaleString()} uncalled`}>{queueCount >= 10000 ? `${Math.round(queueCount / 1000)}k` : queueCount.toLocaleString()}</span>}</>],
+    ['dialer', <><Phone size={13} /> {dialerTabLabel}</>]] : []),
+    ...(smsOn ? [['sms', <><MessageSquare size={13} /> SMS</>]] : []),
+    ...(callsOn ? [['history', <><History size={13} /> History</>]] : []),
   ];
 
   return (
@@ -550,9 +570,15 @@ export default function Softphone({
       {!minimized && view === 'settings' && (
         <div className="softphone-view softphone-tabbody">
           <button className="softphone-view-back" onClick={() => setView('dial')}><ChevronLeft size={14} /> Back</button>
-          {callgate && (
+          <div className="softphone-setup-switch" role="tablist" aria-label="Setup">
+            {[...(callsOn ? [['call', 'Call setup']] : []), ...(smsOn ? [['sms', 'SMS setup']] : [])].map(([key, text]) => (
+              <button key={key} type="button" role="tab" aria-selected={setupKind === key} className={setupKind === key ? 'active' : ''} onClick={() => setSetupKind(key)}>{text}</button>
+            ))}
+          </div>
+          {callsOn && setupKind === 'call' && callgate && (
             <CallgateSettings config={callgate} token={token} onSaved={(cfg) => { setCallgate(cfg); if (cfg.url && cfg.webhook === 'ok') setView('dial'); }} />
           )}
+          {smsOn && setupKind === 'sms' && <SmsPhones token={token} onChanged={() => setSmsVersion((v) => v + 1)} />}
         </div>
       )}
 
@@ -576,11 +602,11 @@ export default function Softphone({
           {flash && <div className="softphone-sms-msg">{flash}</div>}
 
           {/* Queue: kept mounted (hidden) so it can move on after a call from any tab. */}
-          <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue'}>
+          <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue' || !callsOn}>
             {children || <p className="softphone-empty">No spreadsheet available.</p>}
           </div>
 
-          {tab === 'dialer' && (
+          {callsOn && tab === 'dialer' && (
             <div className="softphone-tabbody">
               {notSetUp && (
                 <div className="softphone-setup-empty">
@@ -614,7 +640,7 @@ export default function Softphone({
                           <label className="softphone-wrapup-field" key={f.col}>
                             <span>{f.label}{f.required && <span className="softphone-required">Required</span>}</span>
                             {f.options.length > 0 ? (
-                              <select value={value} onChange={(e) => setValue(e.target.value)}>
+                              <select value={value} onChange={(e) => { setValue(e.target.value); backToSheet(); }}>
                                 <option value="">Choose…</option>
                                 {value && !f.options.includes(value) && <option value={value}>{value}</option>}
                                 {f.options.map((o) => <option key={o} value={o}>{o}</option>)}
@@ -633,7 +659,7 @@ export default function Softphone({
                   ) : (
                     <div className="softphone-results">
                       {outcomeOptions.map((o) => (
-                        <button key={o} className={`softphone-result${result === o ? ' picked' : ''}`} aria-pressed={result === o} onClick={() => setResult(o)}>{o}</button>
+                        <button key={o} className={`softphone-result${result === o ? ' picked' : ''}`} aria-pressed={result === o} onClick={() => { setResult(o); backToSheet(); }}>{o}</button>
                       ))}
                     </div>
                   )}
@@ -735,7 +761,11 @@ export default function Softphone({
             </div>
           )}
 
-          {tab === 'history' && !spreadsheetId && (
+          {smsOn && tab === 'sms' && (
+            <SmsTab key={smsVersion} token={token} spreadsheetId={spreadsheetId} sheetId={sheetId} onSetup={() => { setSetupKind('sms'); setView('settings'); }} />
+          )}
+
+          {callsOn && tab === 'history' && !spreadsheetId && (
             <div className="softphone-tabbody softphone-history">
               <p className="softphone-empty">Open a spreadsheet to see its call history.</p>
             </div>
@@ -757,7 +787,7 @@ export default function Softphone({
               />
             </aside>
           )}
-          {tab === 'history' && spreadsheetId && !docked && (
+          {callsOn && tab === 'history' && spreadsheetId && !docked && (
             <div className="softphone-tabbody softphone-history">
               <CallHistory
                 spreadsheetId={spreadsheetId}

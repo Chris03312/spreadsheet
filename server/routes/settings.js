@@ -3,6 +3,9 @@
 const express = require('express');
 const { requireRole, requireSystemAdmin } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
+const { getSwitches, setSwitches, callsOn, smsOn } = require('../lib/switches');
+const { emitAll } = require('../socket');
+const { callService } = require('../lib/internal');
 
 const router = express.Router();
 const FIELDS = ['phone', 'dialingTime', 'ringTime', 'pickupTime', 'talkStartTime', 'endTime', 'dialingRounds', 'outcome', 'timeShortcut', 'wrapUp', 'wrapUpRequired'];
@@ -67,6 +70,31 @@ router.put('/call-rules', requireRole('admin'), requireSystemAdmin, async (req, 
     res.json(await setSetting('call_rules', { dialingTimeWindowMinutes: minutes }));
   } catch (err) {
     console.error('Save call rules error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// On/off switches for everyone's softphone (lib/switches.js). Every signed-in user reads them.
+router.get('/softphone-switches', async (req, res) => {
+  try {
+    res.json(await getSwitches());
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Turning one off hides it in every open browser at once and stops what's running.
+router.put('/softphone-switches', requireRole('admin'), requireSystemAdmin, async (req, res) => {
+  try {
+    const before = await getSwitches();
+    const next = await setSwitches(req.body || {});
+    emitAll('softphone-switches', next);
+    if (callsOn(before) && !callsOn(next)) await callService('/internal/hangup-all', {}).catch((err) => console.error('Hang up all calls failed:', err.message));
+    if (smsOn(before) && !smsOn(next)) await require('./sms').stopAllBlasts();
+    console.log(`Softphone switches by ${req.user.username}: ${JSON.stringify(next)}`);
+    res.json(next);
+  } catch (err) {
+    console.error('Save softphone switches error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });

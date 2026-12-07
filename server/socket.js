@@ -6,7 +6,7 @@ const pool = require('./db/pool');
 const { userFromToken } = require('./middleware/auth');
 const { can } = require('./lib/privileges');
 const { getAccess } = require('./lib/access');
-const { registerCallSocketHandlers, attachSocketServer } = require('./softphone');
+const { registerCallSocketHandlers } = require('./callSocket');
 
 let io = null;
 // Viewers per sheet: sheetId -> Map(socketId -> { id, username, full_name, role, access }).
@@ -34,8 +34,6 @@ function createSocketServer(server, allowedOrigins) {
   io = new Server(server, {
     cors: { origin: allowedOrigins, methods: ['GET', 'POST'] },
   });
-  // The call engine emits progress to the agent's `call:user:<id>` room.
-  attachSocketServer(io);
 
   io.use(async (socket, next) => {
     try {
@@ -119,4 +117,9 @@ function createSocketServer(server, allowedOrigins) {
   return io;
 }
 
-module.exports = { createSocketServer, emitToSheet };
+// Sends `event` to every connected browser.
+function emitAll(event, payload) {
+  if (io) io.emit(event, payload);
+}
+
+module.exports = { createSocketServer, emitToSheet, emitAll };

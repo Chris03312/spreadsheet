@@ -1093,6 +1093,8 @@ table:not(.htCore) tr:hover td {
 .extract-dates label { display: flex; align-items: center; gap: 5.5px; font-size: 11px; }
 .extract-dates input { padding: 5.5px 7px; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; font-size: 11px; }
 .activity-tag.event { background: var(--accent-soft); color: var(--accent-text); }
+.activity-tag.call { background: var(--success-soft); color: var(--success); }
+.activity-tag.sms { background: #ede9fe; color: #6d28d9; }
 
 /* ==== Admin pages: match the layout canvas ==== */
 /* One page shape: big title + subtitle, main action on the right, content below. */
@@ -1392,3 +1394,74 @@ table:not(.htCore) tr:hover td {
 .extract-preset-row select { flex: 1; min-width: 0; }
 .extract-preset-delete { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text-muted); cursor: pointer; }
 .extract-preset-delete:hover { color: #b3261e; border-color: #b3261e; background: #fdecea; }
+
+/* SMS Templates (admin) */
+.sms-tpl-main { flex: 999 1 576px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.sms-tpl-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.sms-tpl-head h3 { margin: 0; font-size: 16px; }
+.sms-tpl-card { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.sms-tpl-card.editing { flex-direction: column; align-items: stretch; border: 2px solid var(--accent); }
+.sms-tpl-card.editing label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
+.sms-tpl-card.editing input, .sms-tpl-card.editing textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; font: inherit; font-size: 13.5px; color: var(--text); resize: vertical; }
+.sms-tpl-text { flex: 1; min-width: 0; }
+.sms-tpl-text strong { font-size: 14px; }
+.sms-tpl-text p { margin: 4px 0 6px; font-size: 13px; color: var(--text-secondary); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sms-tpl-meta { font-size: 11.5px; color: var(--text-muted); }
+.sms-tpl-actions { display: flex; align-items: center; gap: 8px; }
+.sms-tpl-actions .sms-tpl-meta { margin-right: auto; }
+.sms-tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.sms-tpl-grid .sms-tpl-card { position: relative; padding-right: 36px; }
+.sms-tpl-more { position: absolute; top: 8px; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--text-secondary); cursor: pointer; }
+.sms-tpl-more:hover, .sms-tpl-more:focus-visible { background: var(--surface-hover, rgba(0, 0, 0, 0.06)); color: var(--text); }
+
+/* Live Floor: day picker and SMS log */
+.live-date { height: 32px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.live-sms { margin-top: 18px; }
+.live-sms h3 { margin: 0 0 8px; font-size: 15px; }
+.live-sms-message { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Live Floor: Calls | SMS page switch */
+.live-pages { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.live-pages button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12.5px; cursor: pointer; }
+.live-pages button + button { border-left: 1px solid var(--border); }
+.live-pages button.active { background: var(--accent); color: #fff; }
+.live-good { color: var(--accent); }
+.live-bad { color: var(--danger); }
+.sms-report .admin-filters { flex-wrap: wrap; }
+
+/* Admin → SMS Settings */
+.sms-series { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+.sms-series label { display: flex; flex-direction: column; gap: 5px; }
+.sms-series textarea { min-height: 140px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); font-family: var(--font-mono); font-size: 13px; }
+.sms-series-title { font-size: 12px; font-weight: 600; }
+.sms-series-title.good { color: var(--accent); }
+.sms-series-title.bad { color: var(--danger); }
+.sms-series-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0; }
+.sms-req { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; background: var(--surface-2); }
+.sms-req.pending { background: var(--warning-soft, #fef3c7); color: var(--warning-text, #92400e); }
+.sms-req.approved { background: var(--success-soft); color: var(--success); }
+.sms-req.rejected { background: #fce8e6; color: var(--danger); }
+.sms-req.revoked { background: var(--surface-soft); color: var(--text-secondary); }
+.sms-req-actions { white-space: nowrap; display: flex; gap: 6px; }
+@media (max-width: 700px) { .sms-series { grid-template-columns: 1fr; } }
+.sms-req-wrap { overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.sms-req-wrap .file-table { margin: 0; }
+.sms-req-wrap thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.sms-req-wrap .admin-pager { position: sticky; bottom: 0; z-index: 1; margin-top: 0; border-width: 1px 0 0; border-radius: 0; }
+.sms-req-series { color: var(--text-secondary); }
+.sms-req-series.bad { color: var(--danger); }
+.sms-req-series.good { color: var(--success); }
+.softphone-switches { margin-top: 20px; }
+.softphone-switches-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.softphone-switch { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; }
+.softphone-switch.sub { padding-left: 26px; }
+.toggle { position: relative; flex: none; width: 38px; height: 22px; padding: 0; border: 0; border-radius: 11px; background: var(--border-strong); cursor: pointer; transition: background 0.15s; }
+.toggle.on { background: var(--accent); }
+.toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+.toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.toggle-knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
+.toggle.on .toggle-knob { transform: translateX(16px); }
+.softphone-switch-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.softphone-switch-text small { flex-basis: 100%; color: var(--text-secondary); font-size: 12px; }
+.softphone-switch-text .on { color: var(--success); font-size: 12px; font-weight: 600; }
+.softphone-switch-text .off { color: var(--danger); font-size: 12px; font-weight: 600; }

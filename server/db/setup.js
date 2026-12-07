@@ -124,6 +124,11 @@ const schema = `
   -- Secret in the URL the agent's phone posts call events to (routes/callgate-webhook.js).
   ALTER TABLE users ADD COLUMN IF NOT EXISTS callgate_hook_token VARCHAR(64) DEFAULT replace(gen_random_uuid()::text, '-', '');
   UPDATE users SET callgate_hook_token = replace(gen_random_uuid()::text, '-', '') WHERE callgate_hook_token IS NULL;
+  -- The SMS login of the agent's Call Gateway phone (its SMS page: own port and
+  -- password, so the call login can't send texts). Set in the softphone's SMS setup.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_url VARCHAR(200);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_user VARCHAR(100);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_password VARCHAR(200);
   DROP TABLE IF EXISTS spreadsheet_access;
   ALTER TABLE spreadsheets DROP COLUMN IF EXISTS is_public;
 
@@ -156,6 +161,81 @@ const schema = `
     PRIMARY KEY (campaign_id, user_id)
   );
   CREATE INDEX IF NOT EXISTS idx_campaign_agents_user ON campaign_agents(user_id);
+  -- Only agents are assigned to campaigns; admins see every campaign.
+  DELETE FROM campaign_agents ca USING users u WHERE u.id = ca.user_id AND u.role <> 'agent';
+  -- SMS templates agents insert in the softphone's SMS tab; each belongs to one campaign.
+  CREATE TABLE IF NOT EXISTS sms_templates (
+    id SERIAL PRIMARY KEY,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    body TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW(),
+    updated_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_sms_templates_campaign ON sms_templates(campaign_id);
+  -- One row per SMS blast, for Live Floor. sent/failed follow the phone's progress.
+  CREATE TABLE IF NOT EXISTS sms_logs (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    message TEXT NOT NULL,
+    total INTEGER NOT NULL,
+    sent INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    skipped_dnc INTEGER NOT NULL DEFAULT 0,
+    skipped_invalid INTEGER NOT NULL DEFAULT 0,
+    stopped BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_sms_logs_created ON sms_logs(created_at);
+  -- Where each blast came from (the sheet open in the softphone) and the SIM number it sent from.
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL;
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS spreadsheet_id INTEGER REFERENCES spreadsheets(id) ON DELETE SET NULL;
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS sheet_id INTEGER REFERENCES sheets(id) ON DELETE SET NULL;
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS sim_number VARCHAR(20);
+  -- The agent's own SIM numbers (phones often can't read them), both optional.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_sim1 VARCHAR(20);
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_sim2 VARCHAR(20);
+  -- SIM series (first 4 digits, e.g. 0917) allowed to send SMS: good sends freely,
+  -- bad needs an admin-approved request for that SIM for the day; unlisted can't send.
+  CREATE TABLE IF NOT EXISTS sms_series (
+    prefix VARCHAR(4) PRIMARY KEY,
+    kind VARCHAR(4) NOT NULL CHECK (kind IN ('good', 'bad'))
+  );
+  CREATE TABLE IF NOT EXISTS sms_requests (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sim_number VARCHAR(20) NOT NULL,
+    reason TEXT,
+    status VARCHAR(10) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    day DATE NOT NULL DEFAULT CURRENT_DATE,
+    decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    decided_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_sms_requests_day ON sms_requests(day, user_id);
+  -- One request covers both SIMs of a phone: approving it approves both.
+  ALTER TABLE sms_requests ADD COLUMN IF NOT EXISTS sim_number2 VARCHAR(20);
+  -- revoked: an admin took back an approval; the agent can ask again.
+  ALTER TABLE sms_requests DROP CONSTRAINT IF EXISTS sms_requests_status_check;
+  ALTER TABLE sms_requests ADD CONSTRAINT sms_requests_status_check CHECK (status IN ('pending', 'approved', 'rejected', 'revoked'));
+  -- An agent's SMS phones (several: each softphone tab picks one, so two phones can send at once).
+  CREATE TABLE IF NOT EXISTS sms_devices (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url VARCHAR(200) NOT NULL,
+    username VARCHAR(100),
+    password TEXT,
+    sim1 VARCHAR(20),
+    sim2 VARCHAR(20),
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_sms_devices_user ON sms_devices(user_id);
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS device_id INTEGER REFERENCES sms_devices(id) ON DELETE SET NULL;
+  -- Migration: the one SMS setup on users becomes the user's first phone (then cleared so it isn't copied again).
+  INSERT INTO sms_devices (user_id, url, username, password, sim1, sim2)
+    SELECT id, sms_url, sms_user, sms_password, sms_sim1, sms_sim2 FROM users WHERE sms_url IS NOT NULL;
+  UPDATE users SET sms_url = NULL, sms_user = NULL, sms_password = NULL, sms_sim1 = NULL, sms_sim2 = NULL WHERE sms_url IS NOT NULL;
   ALTER TABLE column_dropdowns ADD COLUMN IF NOT EXISTS campaign_id INTEGER REFERENCES campaigns(id) ON DELETE CASCADE;
   ALTER TABLE column_dropdowns DROP CONSTRAINT IF EXISTS column_dropdowns_column_header_option_value_key;
   ALTER TABLE column_dropdowns DROP CONSTRAINT IF EXISTS column_dropdowns_scope_option_key;
@@ -311,6 +391,19 @@ const schema = `
   -- Admin Activity feed: newest first across all spreadsheets.
   CREATE INDEX IF NOT EXISTS idx_cell_history_created ON cell_history(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_log_created ON activity_log(created_at DESC);
+  -- Per-person / per-spreadsheet lookups by time: Activity filters, Live Floor, the SMS report and the softphone's today totals.
+  CREATE INDEX IF NOT EXISTS idx_cell_history_user ON cell_history(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_cell_history_spreadsheet ON cell_history(spreadsheet_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_log_user ON activity_log(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_log_spreadsheet ON activity_log(spreadsheet_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_call_logs_created ON call_logs(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_call_logs_user_created ON call_logs(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_call_logs_spreadsheet_created ON call_logs(spreadsheet_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_sms_logs_user_created ON sms_logs(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_sms_logs_spreadsheet_created ON sms_logs(spreadsheet_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_sms_logs_campaign_created ON sms_logs(campaign_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_sms_logs_device ON sms_logs(user_id, device_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_sms_requests_user ON sms_requests(user_id, day, id DESC);
 
   -- Call recordings uploaded by the agents' gateway phones (gateway-app/).
   -- Each is linked to its call log (call_logs.recording_url) by agent, number
