@@ -22,15 +22,6 @@ function saveSessions(sessions) {
   }
 }
 
-function tokenExpiry(token) {
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload.exp ? payload.exp * 1000 : 0;
-  } catch {
-    return 0;
-  }
-}
-
 async function requestRefresh(refreshToken) {
   const res = await fetch('/api/auth/refresh', {
     method: 'POST',
@@ -153,6 +144,8 @@ export function AuthProvider({ children }) {
 
   // An API call that comes back 401 (expired access token) renews once and
   // replays itself, so screens don't fail just because a shift ran long.
+  // No renewal on a timer: the token lasts as long as the session (8 hours from sign-in),
+  // and a renewed one ends at the same time. A new token also makes an open sheet load again.
   useEffect(() => installAuthFetch({
     renew: () => {
       const { user: current, token: access } = authState.current;
@@ -160,6 +153,16 @@ export function AuthProvider({ children }) {
       return refreshSession(current.username).then((data) => data.token).catch(() => null);
     },
   }), [refreshSession]);
+
+  // An idle page goes to the sign-in screen too once its 8 hours are over (or the account is
+  // deleted): asks every minute, and the 401 handling above signs out.
+  useEffect(() => {
+    if (!token) return undefined;
+    const timer = setInterval(() => {
+      fetch('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [token]);
 
   // Validate a token against the server and set the current user. If the
   // access token has expired, exchange the refresh token for a new pair.
@@ -265,31 +268,6 @@ export function AuthProvider({ children }) {
     setActive(data.user.username);
     return data.user;
   };
-
-  // Refresh the access token shortly before it expires, so a long shift in one
-  // tab doesn't suddenly hit 401s.
-  useEffect(() => {
-    if (!token || !user) return undefined;
-    const exp = tokenExpiry(token);
-    if (!exp) return undefined;
-    const delay = Math.max(5000, exp - Date.now() - 5 * 60 * 1000);
-    let retry = null;
-    const tick = async () => {
-      try {
-        await refreshSession(user.username);
-      } catch (err) {
-        // A dead refresh token already signed us out; an offline server or a
-        // 5xx must not leave the tab without a future attempt.
-        if (err.status === 401 || err.status === 403) return;
-        retry = setTimeout(tick, 60000);
-      }
-    };
-    const timer = setTimeout(tick, delay);
-    return () => {
-      clearTimeout(timer);
-      clearTimeout(retry);
-    };
-  }, [token, user, refreshSession]);
 
   // Switch to another account that's already signed in on this browser.
   const switchSession = async (username) => {

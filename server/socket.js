@@ -3,6 +3,7 @@
 // broadcast from those routes through emitToSheet().
 const { Server } = require('socket.io');
 const pool = require('./db/pool');
+const jwt = require('jsonwebtoken');
 const { userFromToken } = require('./middleware/auth');
 const { can } = require('./lib/privileges');
 const { getAccess } = require('./lib/access');
@@ -55,6 +56,11 @@ function createSocketServer(server, allowedOrigins) {
   }
 
   io.on('connection', (socket) => {
+    // The login is checked only on connecting: end the connection with the session (8 hours from sign-in).
+    const { exp } = jwt.decode(socket.handshake.auth.token);
+    const sessionEnd = setTimeout(() => socket.disconnect(true), exp * 1000 - Date.now());
+    socket.on('disconnect', () => clearTimeout(sessionEnd));
+
     // Admins get live edit notifications from every spreadsheet.
     if (socket.user.role === 'admin' && can(socket.user, 'view_reports')) socket.join('admins');
 
