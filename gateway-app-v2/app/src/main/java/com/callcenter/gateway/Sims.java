@@ -11,6 +11,7 @@ import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -102,12 +103,14 @@ final class Sims {
         final int slot;
         final String carrier;
         final String number;
+        final String iccId; // the card's own id; empty on Android 10+
 
-        SimCard(int subId, int slot, String carrier, String number) {
+        SimCard(int subId, int slot, String carrier, String number, String iccId) {
             this.subId = subId;
             this.slot = slot;
             this.carrier = carrier;
             this.number = number;
+            this.iccId = iccId;
         }
 
         String label() { return "SIM " + slot + (carrier.isEmpty() ? "" : " · " + carrier); }
@@ -128,14 +131,49 @@ final class Sims {
             for (SubscriptionInfo s : subs) {
                 CharSequence carrier = s.getCarrierName();
                 String number = s.getNumber();
+                String iccId = s.getIccId();
                 cards.add(new SimCard(s.getSubscriptionId(), s.getSimSlotIndex() + 1,
-                        carrier == null ? "" : carrier.toString(), number == null ? "" : number));
+                        carrier == null ? "" : carrier.toString(), number == null ? "" : number, iccId == null ? "" : iccId));
             }
             Collections.sort(cards, (a, b) -> a.slot - b.slot);
         } catch (Exception e) {
             cards.clear();
         }
         return cards;
+    }
+
+    /** The SIM calls from the PC go out on, or null when Android asks for each call (or it can't be told). */
+    @SuppressLint("MissingPermission")
+    static SimCard forCalls(Context context, String accountId) {
+        List<SimCard> cards = cards(context);
+        if (cards.size() < 2) return cards.isEmpty() ? null : cards.get(0);
+        try {
+            PhoneAccountHandle handle = chosen(context, accountId);
+            if (handle == null && Build.VERSION.SDK_INT >= 23) {
+                TelecomManager telecom = (TelecomManager) context.getSystemService(Context.TELECOM_SERVICE);
+                handle = telecom == null ? null : telecom.getDefaultOutgoingPhoneAccount("tel");
+            }
+            if (handle == null) return null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                TelephonyManager telephony = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+                int subId = telephony.getSubscriptionId(handle);
+                for (SimCard c : cards) if (c.subId == subId) return c;
+            }
+            List<String> accounts = new ArrayList<>();
+            for (Sim s : list(context)) accounts.add(s.handle.getId());
+            return match(cards, accounts, handle.getId());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Before Android 11 a call account's id is the card's id or its subscription number; else go by its place in the list, as the SIM picker does. */
+    static SimCard match(List<SimCard> cards, List<String> accounts, String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (SimCard c : cards) if (!c.iccId.isEmpty() && c.iccId.equals(id)) return c;
+        for (SimCard c : cards) if (String.valueOf(c.subId).equals(id)) return c;
+        int i = accounts.indexOf(id);
+        return i >= 0 && accounts.size() == cards.size() ? cards.get(i) : null;
     }
 
     private static boolean canRead(Context context) {

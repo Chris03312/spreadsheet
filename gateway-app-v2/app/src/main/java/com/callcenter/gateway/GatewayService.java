@@ -304,8 +304,12 @@ public class GatewayService extends Service {
             return webhooks.remove(id) ? HttpServer.Response.empty(204) : HttpServer.Response.message(404, "No such webhook");
         }
         if (path.equals("/api/v1/status") && req.method.equals("GET")) {
+            Sims.SimCard sim = Sims.forCalls(this, prefs.simAccountId());
             JSONObject s = new JSONObject()
                     .put("inCall", inCall)
+                    // null: Android asks which SIM to use. The softphone's dialer shows it.
+                    .put("callSim", sim == null ? JSONObject.NULL
+                            : new JSONObject().put("slot", sim.slot).put("carrier", sim.carrier).put("number", sim.number))
                     .put("android", Build.VERSION.RELEASE)
                     .put("model", Build.MANUFACTURER + " " + Build.MODEL)
                     .put("recordingReady", has(Manifest.permission.RECORD_AUDIO)
