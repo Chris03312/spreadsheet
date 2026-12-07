@@ -478,6 +478,7 @@ public class MainActivity extends Activity {
                     String chosen = position == 0 ? "" : sims.get(position - 1).handle.getId();
                     if (!chosen.equals(prefs.simAccountId())) {
                         prefs.setSimAccountId(chosen);
+                        GatewayService.simChanged();
                         show(Screen.SETTINGS);
                     }
                 }
@@ -755,7 +756,10 @@ public class MainActivity extends Activity {
         picker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                prefs.setSmsSubId(position == 0 ? -1 : cards.get(position - 1).subId);
+                int picked = position == 0 ? -1 : cards.get(position - 1).subId;
+                if (picked == prefs.smsSubId()) return;
+                prefs.setSmsSubId(picked);
+                GatewayService.simChanged();
             }
 
             @Override

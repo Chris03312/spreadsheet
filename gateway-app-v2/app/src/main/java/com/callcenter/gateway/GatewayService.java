@@ -230,6 +230,11 @@ public class GatewayService extends Service {
 
     // For the app screens.
     String serverError() { return serverError; }
+    /** Another SIM was picked for calls or SMS: the softphone shows it at once. */
+    static void simChanged() {
+        GatewayService s = running;
+        if (s != null) s.webhooks.simChanged();
+    }
     boolean isLinked() { return webhooks.recordingUrl() != null; }
     /** Whose softphone uses this phone (null if unknown) and the server it reports to. */
     String linkedAgent() { return webhooks.agent(); }

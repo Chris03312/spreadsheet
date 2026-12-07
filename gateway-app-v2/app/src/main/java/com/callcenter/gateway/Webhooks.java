@@ -113,6 +113,18 @@ final class Webhooks {
         }
     }
 
+    /**
+     * Tells the PC server another SIM was picked, through the link it already has for call events.
+     * Sent once: the softphone also asks every few seconds, and retries would hold up call events.
+     */
+    void simChanged() {
+        JSONArray hooks = list();
+        for (int i = 0; i < hooks.length(); i++) {
+            final JSONObject w = hooks.optJSONObject(i);
+            if (w != null && "call:ended".equals(w.optString("event"))) sender.execute(() -> postOnce(w, "sim:changed", null, null));
+        }
+    }
+
     /** Sends one event, retrying a few times: a lost "call ended" leaves the softphone stuck in a call. */
     private void post(JSONObject hook, String event, String phoneNumber, String reason) {
         long[] retryDelays = { 1000, 3000, 8000 };
