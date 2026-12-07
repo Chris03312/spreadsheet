@@ -8,6 +8,7 @@ const rowOrder = require('../lib/rowOrder');
 const { headerKey, matchingTabs } = require('../lib/extract');
 const { callService } = require('../lib/internal');
 const { getSetting, setSetting } = require('../lib/settings');
+const { TODAY, dayStart } = require('../lib/timezone');
 
 const router = express.Router();
 
@@ -81,10 +82,6 @@ router.get('/extract/headers', async (req, res) => {
 router.get('/extract', async (req, res) => {
   const params = extractParams(req.query);
   const columns = String(req.query.columns || '').split('|').map((c) => c.trim()).filter(Boolean);
-  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? new Date(`${v}T00:00:00`).getTime() : null); // server's local day
-  const from = day(req.query.from);
-  const toDay = day(req.query.to);
-  const until = toDay ? toDay + 86400000 : null;
   if (!Number.isInteger(params.campaignId) || !headerKey(req.query.require) || !columns.length) {
     return res.status(400).json({ error: 'Choose a campaign, a required column and at least one column.' });
   }
@@ -93,7 +90,12 @@ router.get('/extract', async (req, res) => {
   }
   extractsRunning += 1;
   try {
-    const json = await runExtractWorker({ params, require: String(req.query.require), columns, from, until });
+    // The office days from..to as moments (ms), null = no limit.
+    const { rows: [{ from, until }] } = await pool.query(
+      `SELECT ${dayStart('$1::date')} AS from, ${dayStart('$2::date + 1')} AS until`,
+      [req.query.from, req.query.to].map((v) => (isDay(v) && !Number.isNaN(Date.parse(v)) ? v : null))
+    );
+    const json = await runExtractWorker({ params, require: String(req.query.require), columns, from: from && from.getTime(), until: until && until.getTime() });
     res.type('application/json').send(json);
   } catch (err) {
     console.error('Extract error:', err.message);
@@ -220,12 +222,13 @@ router.get('/activity', async (req, res) => {
 });
 
 // Live floor: every agent plus today's totals and any call happening now.
-// ?date=YYYY-MM-DD shows that day's totals (default today, server time); SMS blasts are in Activity;
+// ?date=YYYY-MM-DD shows that day's totals (default today, office time: lib/timezone.js); SMS blasts are in Activity;
 // "today" starts over at midnight because every total is for one calendar day.
+// Calls go by created_at (server time, saved as the call ends): ended_at is UTC.
 router.get('/live', async (req, res) => {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') && !Number.isNaN(Date.parse(req.query.date)) ? req.query.date : null;
   try {
-    const { rows: [{ day, today }] } = await pool.query('SELECT COALESCE($1::date, CURRENT_DATE)::text AS day, CURRENT_DATE::text AS today', [date]);
+    const { rows: [{ day, today }] } = await pool.query(`SELECT COALESCE($1::date, ${TODAY})::text AS day, ${TODAY}::text AS today`, [date]);
     // range=week: the 7 days ending on the day; otherwise that one day.
     const week = req.query.range === 'week';
     const { rows: [{ start }] } = await pool.query('SELECT ($1::date - $2::int)::text AS start', [day, week ? 6 : 0]);
@@ -234,15 +237,15 @@ router.get('/live', async (req, res) => {
               COUNT(cl.id)::int AS calls_today,
               COALESCE(SUM(CASE WHEN cl.call_state = 'completed' THEN 1 ELSE 0 END), 0)::int AS completed_today,
               COALESCE(SUM(cl.talk_duration), 0)::int AS talk_time_today,
-              MAX(cl.ended_at) AS last_call,
+              MAX(cl.created_at) AS last_call,
               (SELECT json_build_object('total', COALESCE(SUM(sl.total), 0), 'sent', COALESCE(SUM(sl.sent), 0),
                                         'failed', COALESCE(SUM(sl.failed), 0), 'blasts', COUNT(*))
-                 FROM sms_logs sl WHERE sl.user_id = u.id AND sl.created_at >= $2::date AND sl.created_at < $1::date + 1) AS sms,
+                 FROM sms_logs sl WHERE sl.user_id = u.id AND sl.created_at >= ${dayStart('$2::date')} AND sl.created_at < ${dayStart('$1::date + 1')}) AS sms,
               ARRAY(SELECT c.name FROM campaign_agents ca JOIN campaigns c ON c.id = ca.campaign_id
                     WHERE ca.user_id = u.id ORDER BY c.name) AS campaigns
        FROM users u
        LEFT JOIN call_logs cl
-         ON cl.user_id = u.id AND cl.ended_at >= $2::date AND cl.ended_at < $1::date + 1
+         ON cl.user_id = u.id AND cl.created_at >= ${dayStart('$2::date')} AND cl.created_at < ${dayStart('$1::date + 1')}
        WHERE u.role = 'agent'
        GROUP BY u.id, u.username, u.full_name, u.role
        ORDER BY u.username`,
@@ -275,11 +278,38 @@ router.get('/live', async (req, res) => {
   }
 });
 
+// from, to (YYYY-MM-DD) and campaignId of the stats tables, all optional → $1, $2, $3.
+const statsParams = (q) => {
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(v)) ? v : null);
+  return [day(q.from), day(q.to), /^\d+$/.test(q.campaignId || '') ? Number(q.campaignId) : null];
+};
+
+// Call stats per agent. Days go by created_at, as on the live floor.
+router.get('/calls', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT COALESCE(NULLIF(u.full_name, ''), u.username, 'Deleted user') AS agent,
+              COUNT(*)::int AS calls, COUNT(*) FILTER (WHERE cl.call_state = 'completed')::int AS answered,
+              COALESCE(SUM(cl.talk_duration), 0)::int AS talk
+       FROM call_logs cl
+       LEFT JOIN spreadsheets s ON s.id = cl.spreadsheet_id
+       LEFT JOIN users u ON u.id = cl.user_id
+       WHERE ($1::date IS NULL OR cl.created_at >= ${dayStart('$1::date')}) AND ($2::date IS NULL OR cl.created_at < ${dayStart('$2::date + 1')})
+         AND ($3::int IS NULL OR s.campaign_id = $3)
+       GROUP BY u.id
+       ORDER BY 1`,
+      statsParams(req.query)
+    );
+    res.json({ rows });
+  } catch (err) {
+    console.error('Error loading call report:', err.message);
+    res.status(500).json({ error: 'Failed to load the call report.' });
+  }
+});
+
 // SMS stats per campaign, spreadsheet, sheet, agent and sending number, for blasts
 // started from..to (YYYY-MM-DD, both optional), optionally one campaign.
 router.get('/sms', async (req, res) => {
-  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(v)) ? v : null);
-  const campaignId = /^\d+$/.test(req.query.campaignId || '') ? Number(req.query.campaignId) : null;
   try {
     const { rows } = await pool.query(
       `SELECT COALESCE(c.name, '(no campaign)') AS campaign, COALESCE(s.name, '(no sheet open)') AS spreadsheet,
@@ -291,11 +321,11 @@ router.get('/sms', async (req, res) => {
        LEFT JOIN spreadsheets s ON s.id = sl.spreadsheet_id
        LEFT JOIN sheets sh ON sh.id = sl.sheet_id
        LEFT JOIN users u ON u.id = sl.user_id
-       WHERE ($1::date IS NULL OR sl.created_at >= $1::date) AND ($2::date IS NULL OR sl.created_at < $2::date + 1)
+       WHERE ($1::date IS NULL OR sl.created_at >= ${dayStart('$1::date')}) AND ($2::date IS NULL OR sl.created_at < ${dayStart('$2::date + 1')})
          AND ($3::int IS NULL OR sl.campaign_id = $3)
        GROUP BY 1, 2, 3, 4, 5
        ORDER BY 1, 2, 3, 4, 5`,
-      [day(req.query.from), day(req.query.to), campaignId]
+      statsParams(req.query)
     );
     res.json({ rows });
   } catch (err) {

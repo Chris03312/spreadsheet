@@ -13,6 +13,7 @@ export function ConfirmProvider({ children }) {
     setDialog({
       title: 'Are you sure?',
       message: '',
+      details: null, // anything to show under the message
       confirmLabel: 'Confirm',
       cancelLabel: 'Cancel',
       danger: false,
@@ -43,7 +44,7 @@ export function ConfirmProvider({ children }) {
       if (e.key === 'Escape') {
         e.preventDefault();
         cancel();
-      } else if (e.key === 'Enter') {
+      } else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { // on a button, Enter presses that button
         e.preventDefault();
         accept();
       }
@@ -66,6 +67,7 @@ export function ConfirmProvider({ children }) {
           >
             <h2 id="confirm-title">{dialog.title}</h2>
             {dialog.message && <p className="confirm-message">{dialog.message}</p>}
+            {dialog.details}
             {dialog.input && (
               <div className="form-group">
                 {dialog.inputLabel && <label htmlFor="confirm-input">{dialog.inputLabel}</label>}
@@ -80,7 +82,7 @@ export function ConfirmProvider({ children }) {
               </div>
             )}
             <div className="modal-actions">
-              <button type="button" className="btn btn-secondary" onClick={cancel}>{dialog.cancelLabel}</button>
+              {dialog.cancelLabel && <button type="button" className="btn btn-secondary" onClick={cancel}>{dialog.cancelLabel}</button>}
               <button
                 type="button"
                 className={`btn ${dialog.danger ? 'btn-danger' : 'btn-primary'}`}
@@ -97,7 +99,8 @@ export function ConfirmProvider({ children }) {
   );
 }
 
-// confirm({ title, message, confirmLabel, danger }) -> Promise<boolean>
+// confirm({ title, message, details, confirmLabel, cancelLabel, danger }) -> Promise<boolean>
+// cancelLabel: null leaves one button, for a notice.
 export function useConfirm() {
   const open = useContext(ConfirmContext);
   if (!open) throw new Error('useConfirm must be used inside ConfirmProvider');

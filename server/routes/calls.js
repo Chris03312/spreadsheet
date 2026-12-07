@@ -30,7 +30,7 @@ router.get('/:id/call-logs', canView, async (req, res) => {
   try {
     const scope = await logScope(req, { sheetId: req.query.sheet_id, rowIndex: req.query.row_index });
     const result = await pool.query(
-      `SELECT cl.*, u.username
+      `SELECT cl.*, cl.started_at AT TIME ZONE 'UTC' AS started_at, u.username
        FROM call_logs cl
        LEFT JOIN users u ON cl.user_id = u.id
        WHERE ${scope.where}

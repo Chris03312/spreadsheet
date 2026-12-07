@@ -117,7 +117,7 @@ export default function CallColumnsSettings({ headers, readOnly }) {
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Call settings sections">
-          <div className="settings-nav-label">Softphone</div>
+          <div className="settings-nav-label">Calls</div>
           {SECTIONS.map(({ key, label, icon: Icon }) => (
             <button key={key} type="button" className={`settings-nav-item${section === key ? ' active' : ''}`} aria-current={section === key ? 'page' : undefined} onClick={() => setSection(key)}>
               <Icon size={15} aria-hidden="true" /> {label}

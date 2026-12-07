@@ -6,6 +6,7 @@ import Logo from '../components/Logo';
 import AccountMenu from '../components/AccountMenu';
 import ExtractReport from '../components/ExtractReport';
 import CallColumnsSettings from '../components/admin/CallColumnsSettings';
+import TimezoneSettings from '../components/admin/TimezoneSettings';
 import SoftphoneSwitches from '../components/admin/SoftphoneSwitches';
 import UsersTab from '../components/admin/UsersTab';
 import AgentDistribution from '../components/admin/AgentDistribution';
@@ -14,11 +15,12 @@ import SmsTemplatesTab from '../components/admin/SmsTemplatesTab';
 import SmsSettingsTab from '../components/admin/SmsSettingsTab';
 import CampaignsTab from '../components/admin/CampaignsTab';
 import ActivityTab from '../components/admin/ActivityTab';
-import SmsReport from '../components/admin/SmsReport';
+import { CallReport, SmsReport } from '../components/admin/StatsReport';
+import PageTabs from '../components/admin/PageTabs';
 import LiveFloor from '../components/admin/LiveFloor';
 import DoNotCallSettings from '../components/admin/DoNotCallSettings';
 import { connectSocket } from '../lib/socket';
-import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3, ShieldOff, MessageSquare, ShieldCheck } from 'lucide-react';
+import { LayoutDashboard, FileSpreadsheet, Users, ListChecks, Activity, Server, Megaphone, Radio, BarChart3, ShieldOff, MessageSquare, ShieldCheck, Phone, Headphones, Globe } from 'lucide-react';
 
 // Left menu, in groups.
 const TABS = [
@@ -26,15 +28,18 @@ const TABS = [
   { key: 'campaigns', label: 'Campaigns', icon: Megaphone, group: 'People', priv: 'manage_campaigns' },
   { key: 'spreadsheets', label: 'Spreadsheets', icon: FileSpreadsheet, group: 'Data' },
   { key: 'dropdowns', label: 'Dropdowns', icon: ListChecks, group: 'Data' },
-  { key: 'sms', label: 'SMS Templates', icon: MessageSquare, group: 'Data' },
   { key: 'calls', label: 'Call Settings', icon: Server, group: 'Calling' },
+  { key: 'softphone', label: 'Softphone Settings', icon: Headphones, group: 'Calling' },
   { key: 'dnc', label: 'Do Not Call', icon: ShieldOff, group: 'Calling' },
-  { key: 'smssettings', label: 'SMS Settings', icon: ShieldCheck, group: 'Calling' },
   { key: 'live', label: 'Live Floor', icon: Radio, group: 'Calling', priv: 'view_reports' },
+  { key: 'smssettings', label: 'SMS Settings', icon: ShieldCheck, group: 'SMS' },
+  { key: 'sms', label: 'SMS Templates', icon: MessageSquare, group: 'SMS' },
   { key: 'reports', label: 'Reports', icon: BarChart3, group: 'Insights', priv: 'view_reports' },
   { key: 'activity', label: 'Activity', icon: Activity, group: 'Insights', priv: 'view_reports' },
+  { key: 'timezone', label: 'Timezone', icon: Globe, group: 'System' },
 ];
 const TAB_KEY = 'admin-tab';
+const REPORT_PAGES = [['calls', 'Calls', Phone], ['sms', 'SMS', MessageSquare]];
 
 export default function AdminPanel() {
   const { user, token } = useAuth();
@@ -55,6 +60,7 @@ export default function AdminPanel() {
     setActiveTabState(key);
     try { sessionStorage.setItem(TAB_KEY, key); } catch (e) { /* storage off */ }
   };
+  const [reportPage, setReportPage] = useState('calls');
   const [liveActivity, setLiveActivity] = useState([]); // newest first, max 50
 
   // Stable across renders: children use it as an effect dependency.
@@ -172,7 +178,16 @@ export default function AdminPanel() {
         {activeTab === 'calls' && (
           <div className="admin-tab-body">
             <CallColumnsSettings headers={headers} readOnly={!user.is_system_admin} />
+          </div>
+        )}
+        {activeTab === 'softphone' && (
+          <div className="admin-tab-body">
             <SoftphoneSwitches headers={headers} readOnly={!user.is_system_admin} />
+          </div>
+        )}
+        {activeTab === 'timezone' && (
+          <div className="admin-tab-body">
+            <TimezoneSettings headers={headers} readOnly={!user.is_system_admin} />
           </div>
         )}
         {activeTab === 'dnc' && (
@@ -183,11 +198,22 @@ export default function AdminPanel() {
         {activeTab === 'live' && <LiveFloor headers={headers} />}
         {activeTab === 'reports' && (
           <div className="admin-tab-body">
-            <section className="admin-section">
-              <h2>Reports</h2>
-              <ExtractReport headers={headers} />
-            </section>
-            <SmsReport headers={headers} />
+            <div className="admin-page-head">
+              <div>
+                <h2>Reports</h2>
+                <p className="page-subtitle">Calls: totals per agent, and spreadsheet rows to Excel. SMS: texts sent, failed and total.</p>
+              </div>
+              <PageTabs label="Report page" pages={REPORT_PAGES} value={reportPage} onChange={setReportPage} />
+            </div>
+            {reportPage === 'calls' && <CallReport headers={headers} />}
+            {/* Hidden, not removed: the ticked tabs and columns stay when looking at SMS. */}
+            <div hidden={reportPage !== 'calls'}>
+              <section className="admin-section">
+                <h2>Extract to Excel</h2>
+                <ExtractReport headers={headers} />
+              </section>
+            </div>
+            {reportPage === 'sms' && <SmsReport headers={headers} />}
           </div>
         )}
         {activeTab === 'activity' && <ActivityTab entries={liveActivity} spreadsheets={spreadsheets} users={users} headers={headers} onOpen={openSheet} />}

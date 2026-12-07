@@ -4,6 +4,7 @@ const express = require('express');
 const { requireRole, requireSystemAdmin } = require('../middleware/auth');
 const { getSetting, setSetting } = require('../lib/settings');
 const { getSwitches, setSwitches, callsOn, smsOn } = require('../lib/switches');
+const { getTimezone, setTimezone, listTimezones } = require('../lib/timezone');
 const { emitAll } = require('../socket');
 const { callService } = require('../lib/internal');
 
@@ -70,6 +71,37 @@ router.put('/call-rules', requireRole('admin'), requireSystemAdmin, async (req, 
     res.json(await setSetting('call_rules', { dialingTimeWindowMinutes: minutes }));
   } catch (err) {
     console.error('Save call rules error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// The office timezone (lib/timezone.js). Every signed-in user reads it; /timezones is the admin page's list.
+router.get('/timezone', async (req, res) => {
+  try {
+    res.json({ timezone: await getTimezone() });
+  } catch (err) {
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.get('/timezones', requireRole('admin'), async (req, res) => {
+  try {
+    res.json({ timezone: await getTimezone(), zones: await listTimezones() });
+  } catch (err) {
+    console.error('Load timezones error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+router.put('/timezone', requireRole('admin'), requireSystemAdmin, async (req, res) => {
+  try {
+    const timezone = await setTimezone(req.body && req.body.timezone);
+    if (!timezone) return res.status(400).json({ error: 'Choose a timezone from the list.' });
+    emitAll('timezone', { timezone });
+    console.log(`Timezone set to ${timezone} by ${req.user.username}`);
+    res.json({ timezone });
+  } catch (err) {
+    console.error('Save timezone error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { usePaged } from './Pager';
+import PageTabs from './PageTabs';
 import { Loader2, RefreshCw, PhoneIncoming, PhoneOutgoing, Search, Phone, MessageSquare } from 'lucide-react';
 import { formatDuration } from '../../lib/format';
 
+const PAGES = [['calls', 'Calls', Phone], ['sms', 'SMS', MessageSquare]];
 const STATUS = {
   idle: { label: 'Idle', cls: 'idle' },
   dialing: { label: 'Dialing', cls: 'ringing' },
@@ -10,7 +12,7 @@ const STATUS = {
   answered: { label: 'On call', cls: 'answered' },
 };
 
-const fmtDay = (d) => new Date(`${d}T00:00`).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+const fmtDay = (d) => new Date(`${d}T00:00Z`).toLocaleDateString([], { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 
 // Live floor, two pages: Calls (who is on a call now, per-agent call totals) and SMS
 // (per-agent sent / failed / total and the blast log). One day (today by default;
@@ -81,10 +83,7 @@ export default function LiveFloor({ headers }) {
           <h2>Live Floor</h2>
           <p className="page-subtitle">Updates every 10 seconds. Day totals start over at midnight (server time); Week is the 7 days ending on the chosen day.</p>
         </div>
-        <div className="live-pages" role="tablist" aria-label="Live floor page">
-          <button type="button" role="tab" aria-selected={page === 'calls'} className={page === 'calls' ? 'active' : ''} onClick={() => setPage('calls')}><Phone size={13} /> Calls</button>
-          <button type="button" role="tab" aria-selected={page === 'sms'} className={page === 'sms' ? 'active' : ''} onClick={() => setPage('sms')}><MessageSquare size={13} /> SMS</button>
-        </div>
+        <PageTabs label="Live floor page" pages={PAGES} value={page} onChange={setPage} />
       </div>
 
       {error && <div className="error-msg">{error}</div>}

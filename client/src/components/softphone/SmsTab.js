@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAuth } from '../../AuthContext';
+import { useConfirm } from '../ConfirmDialog';
 import { deviceLabel, setTabDevice, tabDevice } from './smsDevice';
 
 // The softphone's SMS tab: one message to many numbers, sent by the agent's
@@ -8,7 +10,7 @@ const MAX_MESSAGE = 1600;
 // Seconds between texts. Longer gaps look less like spam to the carrier.
 const DELAYS = [3, 4, 5, 6, 7, 8, 9, 10];
 
-// Like the server: PH mobiles (09XXXXXXXXX), one per line or comma-separated, each once.
+// Like the server: PH mobiles (09XXXXXXXXX), separated by semicolons, new lines or commas, each once.
 export function parseNumbers(text) {
   const out = [];
   String(text || '').split(/[\r\n,;\t]+/).forEach((token) => {
@@ -30,6 +32,31 @@ function smsParts(text) {
   return text.length <= one ? 1 : Math.ceil(text.length / many);
 }
 
+const count = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+
+/** How long a blast takes: the delay once for every number, added up. */
+export function blastTime(total, delaySec) {
+  const sec = total * delaySec;
+  return [[Math.floor(sec / 3600), 'hour'], [Math.floor(sec / 60) % 60, 'minute'], [sec % 60, 'second']]
+    .filter(([n]) => n).map(([n, word]) => count(n, word)).join(' ');
+}
+
+/** The phone stops "running" once the last number is handed to the SIM, before the SIM reports it sent or failed. */
+export const awaitingSim = (p) => !!p && !p.running && p.sent + p.failed < p.handed;
+const SIM_WAIT_MS = 2 * 60 * 1000; // then stop asking: some SIMs never report
+
+// The unsent SMS, kept on refresh and while another softphone tab is open. Per browser tab and account.
+const NO_DRAFT = { message: '', templateId: '', numbersText: '', delaySec: DELAYS[0] };
+export function loadDraft(key) {
+  try {
+    const d = { ...NO_DRAFT, ...JSON.parse(sessionStorage.getItem(key)) };
+    return { message: String(d.message), templateId: String(d.templateId), numbersText: String(d.numbersText), delaySec: DELAYS.includes(d.delaySec) ? d.delaySec : DELAYS[0] };
+  } catch { return NO_DRAFT; }
+}
+export function saveDraft(key, draft) {
+  try { sessionStorage.setItem(key, JSON.stringify(draft)); } catch { /* storage off: not kept */ }
+}
+
 // A textarea can be resized taller, never below its starting size.
 const keepMinHeight = (el) => { if (el && !el.style.minHeight) el.style.minHeight = `${el.offsetHeight}px`; };
 
@@ -37,6 +64,7 @@ const keepMinHeight = (el) => { if (el && !el.style.minHeight) el.style.minHeigh
 // two tabs on two phones can send at once. The sender below starts over when the phone changes.
 export default function SmsTab(props) {
   const { token } = props;
+  const { user } = useAuth();
   const [devices, setDevices] = useState(null);
   const [deviceId, setDeviceId] = useState(tabDevice());
   useEffect(() => {
@@ -61,18 +89,28 @@ export default function SmsTab(props) {
       </select>
     </div>
   ) : null;
-  return <SmsSender key={deviceId || 'none'} {...props} deviceId={deviceId} picker={picker} />;
+  return <SmsSender key={`${user.username}:${deviceId || 'none'}`} {...props} draftKey={`smsDraft:${user.username}`} deviceId={deviceId} picker={picker} />;
 }
 
 // spreadsheetId / sheetId: the sheet open now; each blast is reported under it.
-function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker }) {
+function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker, draftKey }) {
+  const confirm = useConfirm();
   const [setUp, setSetUp] = useState(null); // null = loading
   const [sim, setSim] = useState(null);
-  const [templates, setTemplates] = useState({ campaigns: [], templates: [] });
-  const [message, setMessage] = useState('');
-  const [templateId, setTemplateId] = useState(''); // '' = the agent types their own message
-  const [numbersText, setNumbersText] = useState('');
-  const [delaySec, setDelaySec] = useState(3);
+  const [templates, setTemplates] = useState({ campaigns: [], templates: [], loaded: false });
+  const [saved] = useState(() => loadDraft(draftKey));
+  const [message, setMessage] = useState(saved.message);
+  const [templateId, setTemplateId] = useState(saved.templateId); // '' = the agent types their own message
+  const [numbersText, setNumbersText] = useState(saved.numbersText);
+  const [delaySec, setDelaySec] = useState(saved.delaySec);
+  useEffect(() => saveDraft(draftKey, { message, templateId, numbersText, delaySec }), [draftKey, message, templateId, numbersText, delaySec]);
+  // A kept template may have been edited or deleted since: use its text of now, or leave the message to the agent.
+  useEffect(() => {
+    if (!templates.loaded || !templateId) return;
+    const t = templates.templates.find((x) => String(x.id) === templateId);
+    if (t) setMessage(t.body);
+    else setTemplateId('');
+  }, [templates, templateId]);
   const [progress, setProgress] = useState(null);
   const [today, setToday] = useState({ total: 0, sent: 0, failed: 0 }); // this agent's totals today; reset at midnight
   // Every /status, /blast reply carries today's totals.
@@ -105,7 +143,7 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
         if (s.blast && s.blast.total) setProgress(s.blast);
       }).catch((err) => setMsg({ ok: false, text: err.message }));
     }).catch(() => setSetUp(false));
-    api('/templates').then(setTemplates).catch(() => {});
+    api('/templates').then((d) => setTemplates({ ...d, loaded: true })).catch(() => {});
   }, [api, track]);
 
   // While a request waits for an admin, check every 10 seconds.
@@ -139,12 +177,15 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
     return () => clearInterval(t);
   }, [running, setUp, api, track, waiting]);
 
-  // While a blast runs, follow it.
+  // While a blast runs, and until the SIM has reported its last numbers, follow it
+  // (each poll also saves the counts for the reports).
+  const settling = awaitingSim(progress);
   useEffect(() => {
-    if (!running) return undefined;
+    if (!running && !settling) return undefined;
     const t = setInterval(() => { api('/blast').then(track).then(setProgress).catch(() => {}); }, 3000);
-    return () => clearInterval(t);
-  }, [running, api, track]);
+    const end = running ? null : setTimeout(() => clearInterval(t), SIM_WAIT_MS);
+    return () => { clearInterval(t); clearTimeout(end); };
+  }, [running, settling, api, track]);
 
   const logLines = [
     ...((progress && progress.log) || []).map((l) => `${stamp(l.at)}: Sending ${l.to} ... ${l.status === 'sending' ? '' : l.status}`),
@@ -156,15 +197,39 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
 
   const numbers = parseNumbers(numbersText);
   const parts = smsParts(message);
+  const simLabel = sim ? `SIM ${sim.slot}${sim.carrier ? ` · ${sim.carrier}` : ''}${sim.number ? ` · ${sim.number}` : ''}` : "the phone's default SIM";
 
   const start = async () => {
-    if (!window.confirm(`Send this message to ${numbers.length} number${numbers.length === 1 ? '' : 's'}?`)) return;
+    const ok = await confirm({
+      title: 'Send this SMS?',
+      confirmLabel: 'Confirm',
+      details: (
+        <dl className="sms-preview">
+          <dt>Message</dt>
+          <dd className="sms-preview-box">{message}</dd>
+          <dt>Length</dt>
+          <dd>{count(message.length, 'character')} · {parts} SMS per number</dd>
+          <dt>Send to</dt>
+          <dd><strong>{count(numbers.length, 'number')}</strong> (any on the do-not-call list are skipped)</dd>
+          <dd className="sms-preview-box numbers">{numbers.join('\n')}</dd>
+          <dt>Sends from</dt>
+          <dd>{simLabel}</dd>
+          <dt>Estimated time</dt>
+          <dd><strong>{blastTime(numbers.length, delaySec)}</strong> ({count(numbers.length, 'number')} × {delaySec} seconds)</dd>
+        </dl>
+      ),
+    });
+    if (!ok) return;
     setBusy(true);
     setMsg(null);
+    // Set aside while sending: leaving this tab now must not bring the message back to be sent twice.
+    const keep = () => saveDraft(draftKey, { message, templateId, numbersText, delaySec });
+    saveDraft(draftKey, { ...NO_DRAFT, delaySec });
     // Is the phone there? Checked on every send, before anything is queued.
     try {
       await api('/status');
     } catch (err) {
+      keep();
       setNotes((n) => [...n, `${stamp(Date.now())}: Unreachable (${err.message})`]);
       setBusy(false);
       return;
@@ -178,8 +243,9 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
       setTemplateId('');
       setNumbersText('');
       const skipped = [data.skippedDnc ? `${data.skippedDnc} on the do-not-call list` : '', data.skippedInvalid ? `${data.skippedInvalid} invalid or repeated` : ''].filter(Boolean);
-      setMsg({ ok: true, text: `Sending to ${data.total} number${data.total === 1 ? '' : 's'}.${skipped.length ? ` Skipped ${skipped.join(', ')}.` : ''}` });
+      setMsg(skipped.length ? { ok: true, text: `Skipped ${skipped.join(', ')}.` } : null); // the progress bar shows the rest
     } catch (err) {
+      keep();
       setMsg({ ok: false, text: err.message });
       api('/gate').then(setGate).catch(() => {}); // e.g. the SIM changed on the phone
     } finally {
@@ -189,7 +255,13 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
 
   const stop = async () => {
     const left = progress ? Math.max(0, progress.total - progress.handed) : 0;
-    if (!window.confirm(`Cancel this blast? ${left} number${left === 1 ? '' : 's'} not sent yet won't be texted. Texts already sent can't be taken back.`)) return;
+    if (!(await confirm({
+      title: 'Cancel this blast?',
+      message: `${count(left, 'number')} not sent yet won't be texted. Texts already sent can't be taken back.`,
+      confirmLabel: 'Cancel blast',
+      cancelLabel: 'Keep sending',
+      danger: true,
+    }))) return;
     setBusy(true);
     try {
       setProgress(track(await api('/blast', 'DELETE')));
@@ -238,7 +310,7 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
       </div>
 
       <div className="softphone-sms-from">
-        Sends from {sim ? <b>SIM {sim.slot}{sim.carrier ? ` · ${sim.carrier}` : ''}{sim.number ? ` · ${sim.number}` : ''}</b> : <b>the phone's default SIM</b>}
+        Sends from <b>{simLabel}</b>
         <span> (change it on the phone's SMS Settings)</span>
       </div>
 
@@ -267,9 +339,9 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
           ref={keepMinHeight}
           value={numbersText}
           onChange={(e) => setNumbersText(e.target.value)}
-          placeholder={'One per line, or separated by commas\n09171234567'}
+          placeholder={'09171234567;\n09181234567;'}
         />
-        <span className="softphone-sms-hint">{numbers.length} number{numbers.length === 1 ? '' : 's'} · repeats and invalid ones are skipped</span>
+        <span className="softphone-sms-hint">{numbers.length} number{numbers.length === 1 ? '' : 's'} · separate with ; or a new line · repeats and invalid ones are skipped</span>
       </div>
 
       <div className="softphone-sms-field">
@@ -277,8 +349,8 @@ function SmsSender({ token, onSetup, spreadsheetId, sheetId, deviceId, picker })
         <select id="sms-delay" className="softphone-input softphone-sms-delay" value={delaySec} onChange={(e) => setDelaySec(Number(e.target.value))} disabled={running}>
           {DELAYS.map((sec) => <option key={sec} value={sec}>{sec} seconds</option>)}
         </select>
-        {numbers.length > 1 && (
-          <span className="softphone-sms-hint">About {Math.ceil(((numbers.length - 1) * delaySec) / 60)} minute(s) for {numbers.length} numbers</span>
+        {numbers.length > 0 && (
+          <span className="softphone-sms-hint">Estimated time: {blastTime(numbers.length, delaySec)} ({count(numbers.length, 'number')} × {delaySec} seconds)</span>
         )}
       </div>
 

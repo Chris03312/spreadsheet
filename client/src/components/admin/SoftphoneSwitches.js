@@ -8,7 +8,7 @@ const SWITCHES = [
   ['sms', 'SMS', 'The SMS tab and SMS setup.', 'SMS disappears for every agent. Blasts that are sending stop (they can be sent again later).'],
 ];
 
-// Admin → Call settings: turn the softphone, calls or SMS on/off for everyone.
+// Admin → Softphone Settings: turn the softphone, calls or SMS on/off for everyone.
 // Saving changes every open browser at once; turning back on lets agents carry on.
 export default function SoftphoneSwitches({ headers, readOnly }) {
   const confirm = useConfirm();
@@ -51,16 +51,17 @@ export default function SoftphoneSwitches({ headers, readOnly }) {
   };
 
   return (
-    <section className="admin-section softphone-switches">
-      <div className="softphone-switches-head">
+    <section className="admin-section">
+      <div className="admin-page-head">
         <div>
-          <h2>Softphone</h2>
+          <h2>Softphone Settings</h2>
           <p className="page-subtitle">Turn parts of the softphone on or off for every agent. Saving changes it right away in every open browser.</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={save} disabled={readOnly || busy || !changed}>
           <Save size={14} /> {busy ? 'Saving…' : 'Save'}
         </button>
       </div>
+      {readOnly && <div className="readonly-note" role="note">Only the System Administrator can change these settings.</div>}
       {msg && <div className={msg.ok ? 'success-msg' : 'error-msg'}>{msg.text}</div>}
       {draft && SWITCHES.map(([key, label, hint]) => {
         const sub = key !== 'softphone';

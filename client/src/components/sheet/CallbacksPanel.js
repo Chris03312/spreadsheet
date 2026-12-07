@@ -1,13 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarClock, Phone, X, Loader2, Trash2, CalendarPlus } from 'lucide-react';
 import { formatTime } from '../../lib/format';
+import { officeInput, fromOfficeInput } from '../../lib/timezone';
 import { useConfirm } from '../ConfirmDialog';
-
-function localInput(date) {
-  const d = new Date(date);
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 // Scheduled callbacks for the active sheet, backed by the existing
 // scheduled-calls API and scheduler. The scheduler dials due rows through the
@@ -21,7 +16,7 @@ export default function CallbacksPanel({
   const [error, setError] = useState('');
   const [phone, setPhone] = useState(seed?.phone || '');
   const [rowIndex, setRowIndex] = useState(Number.isInteger(seed?.row) ? seed.row : null);
-  const [when, setWhen] = useState(localInput(Date.now() + 60 * 60 * 1000));
+  const [when, setWhen] = useState(officeInput(Date.now() + 60 * 60 * 1000));
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -58,7 +53,7 @@ export default function CallbacksPanel({
           sheetId,
           rowIndex,
           phone_number: phone.trim(),
-          call_at: new Date(when).toISOString(),
+          call_at: fromOfficeInput(when).toISOString(),
           notes: notes.trim(),
         }]),
       });

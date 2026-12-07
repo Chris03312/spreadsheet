@@ -74,7 +74,8 @@ async function callgateDial(phone, phoneNumber, meta) {
     throw new Error('You are already on a call. End it first.');
   }
 
-  const blocked = await pool.query('SELECT 1 FROM do_not_call WHERE phone = $1', [number]);
+  // The list holds 09XXXXXXXXX: a blocked number stays blocked however it is typed.
+  const blocked = await pool.query('SELECT 1 FROM do_not_call WHERE phone = $1', [normalizePhone(number) || number]);
   if (blocked.rows.length) throw new Error('This number is on the do-not-call list.');
 
   // Register/replace the three call webhooks before dialing. The server address

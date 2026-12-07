@@ -1030,7 +1030,7 @@
   .proto-formatbar { margin: 4px 8px 0; border-radius: 12px; }
 }
 /* Row 1 pinned under the column letters (components/sheet/FrozenHeaderRow.js) */
-.frozen-row { position: absolute; left: 0; z-index: 5; background: #fff; border-bottom: 2px solid #c7c7c7; box-sizing: border-box; overflow: hidden; font-family: Arial, Roboto, sans-serif; font-size: 12px; }
+.frozen-row { position: absolute; left: 0; z-index: 5; background: #fff; border-bottom: 1px solid #e2e3e3; box-sizing: border-box; overflow: hidden; font-family: Calibri, Carlito, Arial, sans-serif; font-size: 13px; }
 .frozen-row-num { position: absolute; top: 0; bottom: 0; left: 0; display: grid; place-items: center; background: #f8f9fa; color: #444746; border-right: 1px solid #c7c7c7; box-sizing: border-box; }
 .frozen-row-cells { position: absolute; top: 0; bottom: 0; right: 0; overflow: hidden; }
 .frozen-row-cell { position: absolute; top: 0; bottom: 0; padding: 0 6px; border: 0; border-right: 1px solid #e2e3e3; background: #fff; color: #1f1f1f; font: inherit; text-align: left; white-space: nowrap; overflow: hidden; cursor: pointer; }
@@ -1077,7 +1077,12 @@
 .proto-fmt-menu { gap: 3px; padding: 0 6px; font-size: 12.5px; color: #444746; }
 .proto-fmt-menu.wide { width: 128px; justify-content: space-between; }
 .proto-fmt-menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.proto-fmt-dropdown { max-height: 360px; overflow-y: auto; }
+.proto-fmt-dropdown { overflow-y: auto; }
+.proto-fmt-sample { margin-left: auto; padding-left: 24px; color: #5f6368; white-space: nowrap; }
+.proto-fmt-preview { margin: 0 0 10px; font-size: 12.5px; color: #444746; }
+.proto-fmt-presets { max-height: 240px; overflow-y: auto; border: 1px solid #e2e3e3; border-radius: 6px; }
+.proto-fmt-presets .grid-context-item { display: flex; }
+.proto-fmt-presets .grid-context-item.on { background: #d3e3fd; }
 .proto-fmt-dropdown .grid-context-item { display: flex; align-items: center; gap: 6px; }
 .proto-fmt-check { display: inline-flex; width: 14px; color: #0b57d0; }
 

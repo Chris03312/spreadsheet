@@ -22,8 +22,9 @@ function splitUrl(url, defaultPort) {
 // "0917 111 2222" / "+639171112222" -> "09171112222" (to match a request's numbers).
 const simDigits = (v) => String(v || '').replace(/\D/g, '').replace(/^63/, '0');
 
-// SMS: deviceId = the phone being edited (X-Sms-Device); isNew = adding another phone.
-export default function CallgateSettings({ config, token, onSaved, kind = 'call', deviceId = null, isNew = false }) {
+// SMS: deviceId = the phone being edited (X-Sms-Device); isNew = adding another phone;
+// onUpdated: Check device changed the saved SIM numbers.
+export default function CallgateSettings({ config, token, onSaved, onUpdated, kind = 'call', deviceId = null, isNew = false }) {
   const k = KINDS[kind];
   const [ip, setIp] = useState(splitUrl(config.url, k.port).ip);
   const [port, setPort] = useState(splitUrl(config.url, k.port).port);
@@ -65,7 +66,8 @@ export default function CallgateSettings({ config, token, onSaved, kind = 'call'
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Request failed');
-      setRequest(data.request);
+      if (data.request) setRequest(data.request);
+      else setMsg({ ok: true, text: data.message }); // good series: nothing to approve
     } catch (err) {
       setMsg({ ok: false, text: err.message });
     } finally {
@@ -115,16 +117,19 @@ export default function CallgateSettings({ config, token, onSaved, kind = 'call'
     if (!data) return;
     if (kind === 'sms') {
       const sims = (data.sims || []).map((s) => `SIM ${s.slot}${s.carrier ? ` · ${s.carrier}` : ''} · ${s.number || 'number unknown'}${s.sending ? ' (sends)' : ''}`);
-      // Fill empty SIM number boxes with the numbers the phone reads off its SIMs (many SIMs don't store it).
-      const filled = [];
+      // The numbers the phone reads off its SIMs replace the ones here: the SIM card may have been
+      // changed. Many SIMs don't store their number; then the typed one stays.
+      const changed = [];
       for (const s of data.sims || []) {
         const n = simDigits(s.number);
         if (n.length !== 11) continue;
-        if (s.slot === 1 && !sim1.trim()) { setSim1(n); filled.push('SIM 1'); }
-        if (s.slot === 2 && !sim2.trim()) { setSim2(n); filled.push('SIM 2'); }
+        if (s.slot === 1 && n !== simDigits(sim1)) { setSim1(n); changed.push(`SIM 1 to ${n}`); }
+        if (s.slot === 2 && n !== simDigits(sim2)) { setSim2(n); changed.push(`SIM 2 to ${n}`); }
       }
-      const fill = filled.length ? `\nFilled in ${filled.join(' and ')} from the phone. Click Save to keep it.` : '';
+      const isSaved = !isNew && data.url === config.url; // the server updated the saved phone
+      const fill = changed.length ? `\nUpdated ${changed.join(' and ')}.${isSaved ? ' Saved.' : ' Click Save to keep it.'}` : '';
       setMsg({ ok: true, text: `SMS gateway reachable at ${data.url} and the login works.${sims.length ? `\n${sims.join('\n')}` : ''}${fill}` });
+      if (data.saved && onUpdated) onUpdated();
       return;
     }
     let recording = '';

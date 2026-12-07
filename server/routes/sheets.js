@@ -1110,7 +1110,7 @@ router.delete('/:id/sheets/:sheetId/column-styles', canView, requireSheetEdit, s
   };
 }));
 
-// ---- Layout (column widths + row heights) ----
+// ---- Layout: column widths, and the uploaded file's row heights (stored by row id, sent as positions) ----
 
 router.get('/:id/sheets/:sheetId/layout', canView, sheetParam, async (req, res) => {
   try {
@@ -1120,10 +1120,10 @@ router.get('/:id/sheets/:sheetId/layout', canView, sheetParam, async (req, res) 
     );
     const colWidths = {};
     const rowHeights = {};
+    const order = result.rows.some((r) => r.layout_type === 'row_height') ? await rowOrder.getOrder(req.params.sheetId) : null;
     result.rows.forEach((r) => {
       if (r.layout_type === 'col_width') colWidths[r.index] = r.size;
-      // Row heights are by real row number; agents' compact view doesn't use them.
-      else if (r.layout_type === 'row_height' && !req.visible) rowHeights[r.index] = r.size;
+      else if (order.pos.has(r.index)) rowHeights[order.pos.get(r.index)] = r.size;
     });
     res.json({ colWidths, rowHeights });
   } catch (err) {
@@ -1133,9 +1133,9 @@ router.get('/:id/sheets/:sheetId/layout', canView, sheetParam, async (req, res) 
 });
 
 router.put('/:id/sheets/:sheetId/layout', canManage, sheetParam, withTransaction('Save layout', async (req, client) => {
-  const { colWidths, rowHeights } = req.body;
+  const { colWidths } = req.body;
   await client.query(
-    'DELETE FROM spreadsheet_layouts WHERE spreadsheet_id = $1 AND sheet_id = $2',
+    "DELETE FROM spreadsheet_layouts WHERE spreadsheet_id = $1 AND sheet_id = $2 AND layout_type = 'col_width'",
     [req.params.id, req.params.sheetId]
   );
 
@@ -1153,7 +1153,6 @@ router.put('/:id/sheets/:sheetId/layout', canManage, sheetParam, withTransaction
     });
   };
   add(colWidths, 'col_width', 20);
-  add(rowHeights, 'row_height', 14);
 
   if (values.length > 0) {
     await client.query(

@@ -108,6 +108,17 @@ async function main() {
     r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' }); // blank = saved password
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.sims[0].number, '09170000001');
+    // The SIM in the phone was changed: its number replaces the saved one; an unread SIM 2 stays.
+    assert.strictEqual(r.body.saved.sim1, '09170000001');
+    assert.strictEqual((await call(agent, 'GET', '/me')).body.sim1, '09170000001');
+    r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' });
+    assert.strictEqual(r.body.saved, null, 'same numbers: nothing to save');
+    await pool.query("UPDATE sms_devices SET sim1 = '09171112222', sim2 = '09173334444' WHERE id = $1", [phone1]);
+    r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', password: 'secret', new: true });
+    assert.strictEqual(r.body.saved, null, 'adding another phone never changes a saved one');
+    r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' });
+    assert.deepStrictEqual([r.body.saved.sim1, r.body.saved.sim2], ['09170000001', '09173334444']);
+    await pool.query("UPDATE sms_devices SET sim1 = '09171112222', sim2 = NULL WHERE id = $1", [phone1]); // as the tests below expect
     for (const bad of ['127.0.0.1:8086', '8.8.8.8', 'localhost']) {
       assert.strictEqual((await call(agent, 'POST', '/me/check', { url: bad })).status, 400, `${bad}: not on the office network`);
       assert.strictEqual((await call(agent, 'PUT', '/me', { url: bad })).status, 400);
@@ -220,7 +231,9 @@ async function main() {
     assert.strictEqual(r.status, 403, 'bad series without approval');
     assert.match(r.body.error, /restricted series/);
     assert.strictEqual((await call(agent, 'POST', '/requests', {})).status, 400, 'no numbers');
-    assert.strictEqual((await call(agent, 'POST', '/requests', { sim1: '09171112222' })).status, 400, 'good series needs no approval');
+    r = await call(agent, 'POST', '/requests', { sim1: '09171112222' });
+    assert.deepStrictEqual([r.status, r.body.request], [200, null], 'good series: nothing to approve, and not an error');
+    assert.match(r.body.message, /No approval needed/);
     r = await call(agent, 'POST', '/requests', { sim1: '09181112222', sim2: '09171112222', reason: 'Promo today' });
     assert.strictEqual(r.body.request.status, 'pending');
     assert.strictEqual((await call(agent, 'POST', '/requests', { sim1: '09181112222' })).body.request.id, r.body.request.id, 'one open request covers both SIMs');
@@ -239,8 +252,19 @@ async function main() {
     assert.strictEqual(running, false, 'revoke stops the blast sending from that SIM');
     assert.strictEqual((await pool.query('SELECT stopped FROM sms_logs WHERE user_id = $1 ORDER BY id DESC LIMIT 1', [agent.id])).rows[0].stopped, true);
     assert.strictEqual((await call(agent, 'GET', '/gate')).body.ok, false, 'revoked: blocked again');
+    assert.strictEqual((await call(agent, 'POST', `/requests/${reqId}/reactivate`)).status, 403, 'agents cannot reactivate');
+    assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/reactivate`)).body.status, 'approved');
+    assert.strictEqual((await call(agent, 'GET', '/gate')).body.ok, true, 'reactivated: may send again');
+    assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/reactivate`)).status, 409, 'already approved');
+    await call(admin, 'POST', `/requests/${reqId}/revoke`);
     r = await call(agent, 'POST', '/requests', { sim1: '09181112222' });
     assert.ok(r.body.request.id !== reqId && r.body.request.status === 'pending', 'can ask again after a revoke');
+    assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/reactivate`)).status, 409, 'asked again: the newer request counts');
+    assert.strictEqual((await call(admin, 'GET', '/requests')).body.requests.find((x) => x.id === reqId).asked_again, true);
+    await call(admin, 'POST', `/requests/${r.body.request.id}/decide`, { approve: false });
+    assert.strictEqual((await call(admin, 'POST', `/requests/${r.body.request.id}/reactivate`)).body.status, 'approved', 'a rejected one too');
+    await pool.query("UPDATE sms_requests SET status = 'revoked', day = CURRENT_DATE - 1 WHERE id = $1", [r.body.request.id]);
+    assert.strictEqual((await call(admin, 'POST', `/requests/${r.body.request.id}/reactivate`)).status, 409, 'only today');
     await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', sim1: '09171112222' });
 
     // Blast limit: 10 per user per hour (6 above reached the limit check: the DNC-only one, the blast, the refused second blast,

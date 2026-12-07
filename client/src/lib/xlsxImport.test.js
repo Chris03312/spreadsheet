@@ -68,6 +68,20 @@ test('fonts, fills, alignment and column widths come along', async () => {
   expect(sheet.colWidths[0]).toBeGreaterThan(150);
 });
 
+test('keeps row heights that differ from the normal row', async () => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('S');
+  for (let r = 1; r <= 4; r += 1) ws.getCell(`A${r}`).value = 'x';
+  ws.getRow(2).height = 21; // points
+  ws.getRow(3).height = 15.75; // Google's normal row
+  ws.getRow(4).height = 6;
+  const tall = wb.addWorksheet('Tall', { properties: { defaultRowHeight: 30 } });
+  tall.getCell('A2').value = 'x';
+  const { sheets } = JSON.parse((await parseWorkbooksForImport([{ buf: await wb.xlsx.writeBuffer(), fileName: 'h.xlsx' }])).bodyString);
+  expect(sheets[0].rowHeights).toEqual({ 1: 28, 3: 14 });
+  expect(sheets[1].rowHeights[1]).toBe(40);
+});
+
 test('keeps merged cells, fonts and borders', async () => {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('S');

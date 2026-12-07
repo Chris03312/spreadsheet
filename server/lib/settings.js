@@ -1,5 +1,6 @@
 // App-wide settings stored in the `settings` table as JSON, one row per key:
 //   call_columns  – which spreadsheet columns the softphone reads/fills
+//   timezone      – the office timezone (lib/timezone.js)
 const pool = require('../db/pool');
 
 async function getSetting(key, fallback = null) {

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import DataEditor, { GridCellKind, CompactSelection } from '@glideapps/glide-data-grid';
+import {
+  DataEditorCore, GridCellKind, CompactSelection, AllCellRenderers, markerCellRenderer, sprites, ImageWindowLoaderImpl,
+} from '@glideapps/glide-data-grid';
 import '@glideapps/glide-data-grid/dist/index.css';
 import { ArrowLeft, CalendarClock, MessageSquare, Clock, History } from 'lucide-react';
 import Logo from '../components/Logo';
@@ -25,7 +27,8 @@ import CellHistoryModal from '../components/sheet/CellHistoryModal';
 import VersionHistoryModal from '../components/sheet/VersionHistoryModal';
 import ActivityModal from '../components/sheet/ActivityModal';
 import { useConfirm } from '../components/ConfirmDialog';
-import { cellLook, displayValue, applyPatch, applyRemote, HIGHLIGHT_FALLBACK, BASE_FONT_PX } from '../lib/sheetStyles';
+import { cellLook, displayValue, applyPatch, applyRemote, HIGHLIGHT_FALLBACK, fontPx, fontStack } from '../lib/sheetStyles';
+import { sharedLine, lineShares } from '../lib/borders';
 import { jumpEdge } from '../lib/gridJump';
 
 // Google-Sheets-style grid for very big tabs (docs/REFACTOR-BIG-SHEETS.md).
@@ -70,6 +73,10 @@ const MAX_EDIT_CELLS = 100000; // one Delete at most (one save request, one undo
 const UNDO_LIMIT = 50; // your own last changes, this tab only
 
 const ROW_LINE = '#e2e3e3';
+// Glide paints its column lines over the cells, through the middle of their borders: it keeps only
+// the one beside the row numbers; drawCell and drawColumnLetter draw the others.
+const glideColumnLine = (col) => col === 0;
+const imageLoader = new ImageWindowLoaderImpl(); // DataEditorCore needs one
 
 const theme = {
   accentColor: '#1a73e8',
@@ -82,11 +89,11 @@ const theme = {
   bgHeaderHovered: '#eef0f2',
   textHeader: '#444746',
   textHeaderSelected: '#0b57d0',
-  fontFamily: 'Arial, Roboto, sans-serif',
-  baseFontStyle: '12px',
+  fontFamily: fontStack(),
+  baseFontStyle: `${fontPx()}px`,
   headerFontStyle: '12px',
   cellHorizontalPadding: 6,
-  editorFontSize: '12px', // typing looks like the cell's own text
+  editorFontSize: `${fontPx()}px`, // typing looks like the cell's own text
 };
 
 export default function SheetView() {
@@ -160,6 +167,15 @@ export default function SheetView() {
         if (!g) return;
         const out = [];
         list.forEach(({ cell: [c, r] }) => { const v = toView(shownRef.current, r); if (v >= 0) out.push({ cell: [c, v] }); });
+        // The cells around them draw part of a shared border (drawCell): redraw those on screen too.
+        const s = visibleRef.current;
+        const done = new Set(out.map(({ cell }) => cell.join()));
+        out.slice().forEach(({ cell: [c, v] }) => [[c - 1, v], [c + 1, v], [c, v - 1], [c, v + 1]].forEach((n) => {
+          if (n[0] < Math.max(0, s.x) || n[0] > s.x + s.width || n[1] < Math.max(0, s.y) || n[1] > s.y + s.height || done.has(n.join())) return;
+          if (n[0] >= (sizeRef.current ? sizeRef.current.cols : 0)) return;
+          done.add(n.join());
+          out.push({ cell: n });
+        }));
         if (out.length) g.updateCells(out);
         remeasureRef.current(new Set(list.map(({ cell: [, r] }) => Math.floor(r / PAGE))));
       },
@@ -185,7 +201,7 @@ export default function SheetView() {
   const heightsRef = useRef(new Map());
   const [rowsLayout, setRowsLayout] = useState(0); // bumped when a row's height changes
   const remeasureRef = useRef(() => {}); // (pages | 'all'), set further down
-  const layoutRef = useRef({ colWidths: {}, rowHeights: {} });
+  const fileHeightsRef = useRef(new Map()); // real row -> px, the heights set in the uploaded Excel file
   const saveWidthsTimer = useRef(null);
   // [{ cells: [{ row, col, before, after }] }] for values, or { label, undo(), redo() }
   // for other changes (formatting, merges, filter, inserted rows); undo/redo resolve to true when done.
@@ -295,7 +311,8 @@ export default function SheetView() {
     const cells = [];
     for (let vr = v.y; vr < v.y + v.height; vr += 1) {
       const r = toReal(shownRef.current, vr);
-      if (r < 0 || Math.floor(r / PAGE) !== page) continue;
+      // One row past the page's ends too: it shares a border with the page.
+      if (r < 0 || (Math.floor((r + 1) / PAGE) !== page && Math.floor(Math.max(0, r - 1) / PAGE) !== page)) continue;
       for (let c = v.x; c < v.x + v.width; c += 1) cells.push({ cell: [c, vr] });
     }
     if (cells.length && glideRef.current) glideRef.current.updateCells(cells);
@@ -528,6 +545,14 @@ export default function SheetView() {
       .then((r) => (r.ok ? r.json() : [])).then((d) => setCallbacks(Array.isArray(d) ? d : [])).catch(() => {});
   }, [spreadsheetId, sheetId, headers]);
 
+  // Column widths and row heights; the heights are applied here (again after rows move).
+  const loadLayout = useCallback((sheetBase) => fetch(`${sheetBase}/layout`, { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+    if (!d || baseRef.current !== sheetBase) return null;
+    fileHeightsRef.current = new Map(Object.entries(d.rowHeights || {}).map(([r, h]) => [Number(r), h]));
+    setRowsLayout((v) => v + 1);
+    return d;
+  }).catch(() => null), [headers]);
+
   // New tab: start empty, fetch the first page (it carries the row count) and the queue.
   useEffect(() => {
     if (!base) return undefined;
@@ -540,11 +565,9 @@ export default function SheetView() {
     headerByColRef.current = {};
     headerTextRef.current = {};
     setWidths({});
-    fetch(`${base}/layout`, { headers }).then((r) => (r.ok ? r.json() : null)).then((d) => {
-      if (!d || baseRef.current !== base) return;
-      layoutRef.current = { colWidths: d.colWidths || {}, rowHeights: d.rowHeights || {} };
-      setWidths(d.colWidths || {});
-    }).catch(() => {});
+    fileHeightsRef.current = new Map();
+    setRowsLayout((v) => v + 1);
+    loadLayout(base).then((d) => { if (d) setWidths(d.colWidths || {}); });
     colStylesRef.current = new Map();
     loadColumnStyles(base);
     setMerges(new Map());
@@ -1382,8 +1405,7 @@ export default function SheetView() {
       if (canManage) {
         clearTimeout(saveWidthsTimer.current);
         saveWidthsTimer.current = setTimeout(() => {
-          layoutRef.current = { ...layoutRef.current, colWidths: next };
-          fetch(`${baseRef.current}/layout`, { method: 'PUT', headers, body: JSON.stringify(layoutRef.current) })
+          fetch(`${baseRef.current}/layout`, { method: 'PUT', headers, body: JSON.stringify({ colWidths: next }) })
             .then((r) => { if (!r.ok) flash('Column width not saved.'); })
             .catch(() => flash('Column width not saved.'));
         }, 600);
@@ -1514,6 +1536,7 @@ export default function SheetView() {
     undoRef.current = [];
     redoRef.current = [];
     loadColumnStyles(baseRef.current);
+    loadLayout(baseRef.current);
     loadPage(0, baseRef.current, true);
     onScreen.forEach((p) => { if (p !== 0) loadPage(p, baseRef.current, true); });
     loadLeads();
@@ -1701,6 +1724,7 @@ export default function SheetView() {
     ctx.textAlign = 'center';
     ctx.fillText(column.title, rect.x + rect.width / 2, rect.y + rect.height / 2);
     ctx.textAlign = 'left'; // the grid draws everything else left-aligned
+    if (column.id !== '0') { ctx.fillStyle = ROW_LINE; ctx.fillRect(rect.x, rect.y, 1, rect.height); }
   }, []);
 
   const getCellContent = useCallback(([col, viewRowNo]) => {
@@ -1826,29 +1850,27 @@ export default function SheetView() {
       });
     }
     const z = zoomRef.current;
-    band.set({ top: HEADER_HEIGHT * z, height: (rowTopRef.current(1) + 2) * z, marker, right: (scroller.offsetWidth - scroller.clientWidth) * z, cells, fontSize: 12 * z });
+    band.set({ top: HEADER_HEIGHT * z, height: (rowTopRef.current(1) + 1) * z, marker, right: (scroller.offsetWidth - scroller.clientWidth) * z, cells, fontSize: fontPx() * z });
   };
+
+  // The row numbers never reach drawCell, so they get their own renderer: the real row
+  // number while a filter hides rows, and the same row line as the cells.
+  const renderers = useMemo(() => AllCellRenderers.map((base) => (base !== markerCellRenderer ? base : {
+    ...base,
+    draw: (a) => {
+      const row = toReal(shownRef.current, a.row);
+      base.draw(row < 0 ? a : { ...a, cell: { ...a.cell, row: row + 1 } });
+      a.ctx.save();
+      a.ctx.fillStyle = ROW_LINE;
+      a.ctx.fillRect(a.rect.x, a.rect.y, a.rect.width, 1);
+      a.ctx.restore();
+    },
+  })), []);
 
   const drawCell = useCallback((args, drawContent) => {
     const { ctx, cell, rect, col, theme: t } = args;
     const viewRowNo = args.row;
     const row = toReal(shownRef.current, viewRowNo);
-    if (cell.kind === 'marker' && shownRef.current) {
-      // Filtered: the row numbers are the real ones, like Google Sheets.
-      ctx.save();
-      ctx.fillStyle = t.textLight;
-      ctx.font = t.markerFontFull;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      if (row >= 0) ctx.fillText(String(row + 1), rect.x + rect.width / 2, rect.y + rect.height / 2);
-      ctx.strokeStyle = ROW_LINE;
-      ctx.beginPath();
-      ctx.moveTo(rect.x, rect.y + 0.5);
-      ctx.lineTo(rect.x + rect.width, rect.y + 0.5);
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
     drawContent();
     const merge = merges.get(`${row}:${col}`);
     if (!merge || viewRowNo === shownBetween(shownRef.current, merge.r, merge.r + merge.rs).first) { // the row line on top of the cell, except inside a merge
@@ -1862,12 +1884,6 @@ export default function SheetView() {
       ctx.restore();
     }
     if (merge && merge.rs > 1) drawMergedText(ctx, rect, viewRowNo, merge, t);
-    if (row === 0) { // the frozen header row's thick line, as in Google Sheets
-      ctx.save(); // restore the fill: Glide reuses the last fill colour for the next cells' backgrounds
-      ctx.fillStyle = '#c7c7c7';
-      ctx.fillRect(rect.x, rect.y + rect.height - 2, rect.width, 2);
-      ctx.restore();
-    }
     if (row === 0 && col >= 0 && filterRef.current) { // filter button on each header cell
       const on = !!(filterRef.current.cols || {})[col] || !!(filterRef.current.sort && filterRef.current.sort.col === col);
       const bx = rect.x + rect.width - 17;
@@ -1949,34 +1965,57 @@ export default function SheetView() {
       ctx.fill();
       ctx.restore();
     }
-    // Borders (from Excel). A merged range draws only its outer edges.
+    // Borders. A line between two cells is drawn once (lib/borders.js), part in each cell.
+    // A merged range has only its outer edges.
     const bdOf = (c, r) => ((styleAt(c, r) || {}).extra || {}).bd || {};
-    const sides = merge
-      ? {
-        t: row === merge.r ? bdOf(merge.c, merge.r).t : null,
-        b: row === merge.r + merge.rs - 1 ? bdOf(merge.c, row).b : null,
-        l: bdOf(merge.c, row).l,
-        r: bdOf(merge.c + merge.cs - 1, row).r,
-      }
-      : bdOf(col, row);
-    if (sides.t || sides.r || sides.b || sides.l) {
-      ctx.save();
-      const edge = (s, x1, y1, x2, y2) => {
-        if (!s) return;
-        ctx.strokeStyle = s[1];
-        ctx.lineWidth = s[0];
-        ctx.setLineDash(s[2] ? [3, 2] : []);
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-      };
+    const lastCol = (sizeRef.current ? sizeRef.current.cols : MIN_COLS) - 1;
+    const sideOf = (c, r, k) => {
+      if (r < 0 || c < 0 || c > lastCol) return null;
+      const m = merges.get(`${r}:${c}`);
+      if (!m) return bdOf(c, r)[k] || null;
+      const outer = { t: r === m.r, b: r === m.r + m.rs - 1, l: c === m.c, r: c === m.c + m.cs - 1 }[k];
+      return outer ? bdOf(c, r)[k] || (k === 't' || k === 'b' ? bdOf(m.c, r)[k] : null) || null : null;
+    };
+    const line = (s, x, y, w, h) => { // s: the line; a w × h box at x, y
+      if (!s || w <= 0 || h <= 0) return;
+      if (!s[2]) { ctx.fillStyle = s[1]; ctx.fillRect(x, y, w, h); return; }
+      ctx.strokeStyle = s[1];
+      ctx.lineWidth = Math.min(w, h);
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      if (w > h) { ctx.moveTo(x, y + h / 2); ctx.lineTo(x + w, y + h / 2); } else { ctx.moveTo(x + w / 2, y); ctx.lineTo(x + w / 2, y + h); }
+      ctx.stroke();
+    };
+    if (col >= 0 && row >= 0) {
       const { x: rx, y: ry, width: rw, height: rh } = rect;
-      const half = (s) => (s ? s[0] / 2 : 0);
-      edge(sides.t, rx, ry + half(sides.t), rx + rw, ry + half(sides.t));
-      edge(sides.b, rx, ry + rh - half(sides.b), rx + rw, ry + rh - half(sides.b));
-      edge(sides.l, rx + half(sides.l), ry, rx + half(sides.l), ry + rh);
-      edge(sides.r, rx + rw - half(sides.r), ry, rx + rw - half(sides.r), ry + rh);
+      const firstCol = merge ? merge.c : col;
+      const endCol = merge ? merge.c + merge.cs - 1 : col;
+      const above = viewRowNo > 0 ? toReal(shownRef.current, viewRowNo - 1) : -1;
+      const lastView = (shownRef.current ? shownRef.current.length : sizeRef.current ? sizeRef.current.rows : 0) - 1;
+      const below = viewRowNo < lastView ? toReal(shownRef.current, viewRowNo + 1) : -1;
+      ctx.save();
+      let topPx = 0; // the top and bottom borders at the cell's left end
+      let bottomPx = 0;
+      let x = rx;
+      for (let c = firstCol; c <= endCol; c += 1) { // a merged cell can have different neighbours per column
+        const w = c === endCol ? rx + rw - x : columnsRef.current[c].width;
+        const top = sharedLine(sideOf(c, above, 'b'), sideOf(c, row, 't'));
+        const bottom = sharedLine(sideOf(c, row, 'b'), sideOf(c, below, 't'));
+        // At the grid's edge there is no neighbour to draw the rest.
+        const th = above < 0 ? (top || [0])[0] : lineShares(top)[1];
+        line(top, x, ry, w, th);
+        const bh = below < 0 ? (bottom || [0])[0] : lineShares(bottom)[0];
+        line(bottom, x, ry + rh - bh, w, bh);
+        if (c === firstCol) { topPx = th; bottomPx = bh; }
+        x += w;
+      }
+      const left = sharedLine(sideOf(firstCol - 1, row, 'r'), sideOf(firstCol, row, 'l'));
+      const right = sharedLine(sideOf(endCol, row, 'r'), sideOf(endCol + 1, row, 'l'));
+      if (firstCol === 0) line(left, rx + 1, ry, (left || [0])[0], rh); // beside the row numbers' own line
+      else if (left) line(left, rx, ry, lineShares(left)[1], rh);
+      else line([1, ROW_LINE, 0], rx, ry + topPx, 1, rh - topPx - bottomPx); // the plain column line
+      const rightW = endCol === lastCol ? (right || [0])[0] : lineShares(right)[0];
+      line(right, rx + rw - rightW, ry, rightW, rh);
       ctx.restore();
     }
     // The selected cell's blue border, drawn last: when the grid redraws just this cell
@@ -2054,7 +2093,7 @@ export default function SheetView() {
     if (value === undefined || value === '' || value === null) return 0;
     if (!measureCtx.current) measureCtx.current = document.createElement('canvas').getContext('2d');
     const ctx = measureCtx.current;
-    ctx.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${x.fs || BASE_FONT_PX}px ${x.ff || theme.fontFamily}`;
+    ctx.font = `${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${fontPx(x.fs)}px ${fontStack(x.ff)}`;
     const maxW = ((columnsRef.current[col] || {}).width || 100) - 2 * theme.cellHorizontalPadding;
     let lines = 0;
     String(displayValue(value, style)).split(/\r?\n/).forEach((para) => {
@@ -2105,9 +2144,11 @@ export default function SheetView() {
   // Column widths change where text wraps.
   useEffect(() => { remeasureRef.current('all'); }, [columns]);
 
-  // The grid's row heights, and the top of any view row (all rows but the tall ones are ROW_HEIGHT).
+  // The grid's row heights, and the top of any view row (all rows but those in hs are ROW_HEIGHT):
+  // the Excel file's height, or more when wrapped text needs it.
   const rowLayout = useMemo(() => {
-    const hs = heightsRef.current;
+    const hs = new Map(fileHeightsRef.current);
+    heightsRef.current.forEach((h, r) => hs.set(r, Math.max(h, hs.get(r) || 0)));
     if (!hs.size) return { height: ROW_HEIGHT, top: (v) => v * ROW_HEIGHT };
     const tall = [...hs].map(([r, h]) => [toView(shownRows, r), h - ROW_HEIGHT]).filter(([v]) => v >= 0).sort((a, b) => a[0] - b[0]);
     const sums = [0];
@@ -2431,8 +2472,11 @@ export default function SheetView() {
           }}
         />
         <div className="proto-zoom" style={zoom === 1 ? undefined : { width: `${100 / zoom}%`, height: `${100 / zoom}%`, transform: `scale(${zoom})` }}>
-        <DataEditor
+        <DataEditorCore
           ref={glideRef}
+          renderers={renderers}
+          headerIcons={sprites}
+          imageWindowLoader={imageLoader}
           theme={gridTheme}
           drawFocusRing={!mergeSelected}
           columns={columns}
@@ -2446,6 +2490,7 @@ export default function SheetView() {
           onKeyDown={onKeyDown}
           onColumnResize={onColumnResize}
           drawCell={drawCell}
+          verticalBorder={glideColumnLine}
           onPaste={onPaste}
           highlightRegions={highlights}
           onCellClicked={([col, vr], e) => {

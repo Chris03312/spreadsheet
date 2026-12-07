@@ -9,7 +9,7 @@ export function dueLabel(callAt, now = Date.now()) {
   if (mins < 0) return { text: `Overdue ${span(mins)}`, overdue: true };
   if (mins < 60) return { text: `in ${mins}m`, overdue: false };
   const d = new Date(t);
-  const sameDay = d.toDateString() === new Date(now).toDateString();
+  const sameDay = d.toLocaleDateString() === new Date(now).toLocaleDateString();
   return { text: sameDay ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }), overdue: false };
 }
 

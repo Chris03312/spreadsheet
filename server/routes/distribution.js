@@ -3,6 +3,7 @@
 // Mounted at /api/distribution behind authenticate + admin + manage_sheets.
 const express = require('express');
 const pool = require('../db/pool');
+const { getTimezone } = require('../lib/timezone');
 const rowOrder = require('../lib/rowOrder');
 const { invalidateSheet } = require('../lib/sheetCache');
 const { upsertCells, touchSpreadsheet, logActivity } = require('../lib/cells');
@@ -177,7 +178,7 @@ router.post('/spreadsheets/:id/distribute', async (req, res) => {
     if (!ok) return fail(409, { busy: true, error: 'Another admin is distributing this spreadsheet right now. Try again in a moment.' });
     const last = await lastDistribution(client, spreadsheetId);
     if (last && last.id !== seenLastId && req.body.force !== true) {
-      return fail(409, { conflict: true, last, error: `${last.by} distributed this spreadsheet at ${new Date(last.at).toLocaleString()}.` });
+      return fail(409, { conflict: true, last, error: `${last.by} distributed this spreadsheet at ${new Date(last.at).toLocaleString('en-US', { timeZone: await getTimezone() })}.` });
     }
 
     const { rows: agents } = await pool.query(

@@ -39,6 +39,7 @@ function splitSheet(sheet, maxRows) {
   const styleTabs = spread(sheet.styles || []);
   return cellTabs.map((cells, i) => ({
     name: `${sheet.name} (${i + 1})`.slice(0, 255), cells, styles: styleTabs[i], colWidths: sheet.colWidths,
+    ...(i === 0 && sheet.rowHeights ? { rowHeights: sheet.rowHeights } : {}), // the first tab's rows keep their numbers
   }));
 }
 
@@ -79,7 +80,7 @@ function prepareImportSheets(sheets, phoneFragments = [], maxRows = DEFAULT_MAX_
       }
       return { ...cell, value: normalized };
     });
-    return { ...sheet, cells }; // keeps styles and colWidths
+    return { ...sheet, cells }; // keeps styles, colWidths and rowHeights
   });
 
   const expanded = cleaned.flatMap((sheet) => {

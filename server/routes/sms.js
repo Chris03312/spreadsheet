@@ -15,9 +15,11 @@
 //   GET /gate                       may the sending SIM send now? (its series, today's request)
 //   POST /requests {reason}         ask to send from a bad-series SIM today
 //   GET /requests, POST /requests/:id/decide {approve}   admins: today's requests
+//   POST /requests/:id/revoke, /requests/:id/reactivate  admins: take back an approval, give it (back)
 //   GET/PUT /series {good, bad}     admins: the 4-digit SIM series lists
 const express = require('express');
 const pool = require('../db/pool');
+const { TODAY, dayStart } = require('../lib/timezone');
 const { getSwitches, smsOn } = require('../lib/switches');
 const { requireRole } = require('../middleware/auth');
 const { cleanPhoneUrl } = require('../lib/callgate');
@@ -133,7 +135,7 @@ async function gateFor(userId, number, noSim = false) {
   const kind = await seriesOf(n);
   const { rows } = await pool.query(
     `SELECT id, status, reason, created_at, decided_at FROM sms_requests
-     WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = CURRENT_DATE ORDER BY id DESC LIMIT 1`, [userId, n]);
+     WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = ${TODAY} ORDER BY id DESC LIMIT 1`, [userId, n]);
   const request = rows[0] || null;
   const series = n.slice(0, 4);
   if (kind === 'good') return { ok: true, number: n, kind, request: null, message: '' };
@@ -196,6 +198,8 @@ router.put('/me', async (req, res) => {
 });
 
 // Checks the form's (unsaved) values; blank password = the saved one. Returns the SIMs.
+// On the saved phone, the numbers its SIMs report replace the saved ones (the SIM card was changed);
+// a SIM that doesn't store its number keeps the typed one. saved: the new setup, null = nothing changed.
 // Office-network addresses only (cleanPhoneUrl), and rate-limited per user.
 router.post('/me/check', async (req, res) => {
   const url = cleanPhoneUrl(req.body.url, SMS_PORT);
@@ -203,10 +207,20 @@ router.post('/me/check', async (req, res) => {
   try {
     const wait = limited('check', req.user.id);
     if (wait) throw tooMany('check', wait);
-    let password = String(req.body.password ?? '');
-    if (!password && req.body.new !== true) password = decryptSecret((await deviceRow(req.user.id, pickedDevice(req)) || {}).password);
+    const current = req.body.new === true ? null : await deviceRow(req.user.id, pickedDevice(req));
+    const password = String(req.body.password ?? '') || decryptSecret((current || {}).password);
     const status = await phoneApi({ url, user: String(req.body.username ?? '').trim(), password }, 'GET', '/status');
-    res.json({ ok: true, url, sims: (status && status.sims) || [] });
+    const sims = (status && status.sims) || [];
+    const read = (slot) => cleanSim((sims.find((s) => s.slot === slot) || {}).number) || null;
+    let saved = null;
+    if (current && current.url === url) {
+      const { rows } = await pool.query(
+        `UPDATE sms_devices SET sim1 = COALESCE($2, sim1), sim2 = COALESCE($3, sim2)
+         WHERE id = $1 AND (sim1, sim2) IS DISTINCT FROM (COALESCE($2, sim1), COALESCE($3, sim2)) RETURNING *`,
+        [current.id, read(1), read(2)]);
+      if (rows[0]) saved = setupOut(rows[0]);
+    }
+    res.json({ ok: true, url, sims, saved });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Server error.' });
   }
@@ -216,7 +230,7 @@ router.post('/me/check', async (req, res) => {
 async function todayTotals(userId) {
   const { rows } = await pool.query(
     `SELECT COALESCE(SUM(total), 0)::int AS total, COALESCE(SUM(sent), 0)::int AS sent, COALESCE(SUM(failed), 0)::int AS failed
-     FROM sms_logs WHERE user_id = $1 AND created_at >= CURRENT_DATE`, [userId]);
+     FROM sms_logs WHERE user_id = $1 AND created_at >= ${dayStart(TODAY)}`, [userId]);
   return rows[0];
 }
 const withToday = async (userId, p) => ({ ...(p || {}), today: await todayTotals(userId) });
@@ -304,16 +318,16 @@ router.post('/requests', async (req, res) => {
     if (!nums.length) return res.status(400).json({ error: 'Enter a SIM number first.' });
     const kinds = await Promise.all(nums.map(seriesOf));
     // Unlisted series may be asked about too: the admin sees "unknown series" and can add it.
-    if (kinds.every((k) => k === 'good')) return res.status(400).json({ error: 'These SIMs can send without approval.' });
+    if (kinds.every((k) => k === 'good')) return res.json({ request: null, message: 'No approval needed: these SIMs can send right away.' });
     // Already asked (or approved) today for these numbers: keep that request.
     const { rows: open } = await pool.query(
       `SELECT id, sim_number, sim_number2, status FROM sms_requests
-       WHERE user_id = $1 AND day = CURRENT_DATE AND status NOT IN ('rejected', 'revoked') AND $2::text[] <@ ARRAY[sim_number, sim_number2]::text[]
+       WHERE user_id = $1 AND day = ${TODAY} AND status NOT IN ('rejected', 'revoked') AND $2::text[] <@ ARRAY[sim_number, sim_number2]::text[]
        ORDER BY id DESC LIMIT 1`, [req.user.id, nums]);
     if (open[0]) return res.json({ request: open[0] });
     const reason = String(req.body.reason ?? '').trim().slice(0, 500) || null;
     const { rows } = await pool.query(
-      `INSERT INTO sms_requests (user_id, sim_number, sim_number2, reason) VALUES ($1, $2, $3, $4)
+      `INSERT INTO sms_requests (user_id, sim_number, sim_number2, reason, day) VALUES ($1, $2, $3, $4, ${TODAY})
        RETURNING id, sim_number, sim_number2, status`, [req.user.id, nums[0], nums[1] || null, reason]);
     console.log(`SMS request by ${req.user.username} for SIM ${nums.join(' / ')}`);
     res.json({ request: rows[0] });
@@ -328,7 +342,7 @@ router.get('/requests/mine', async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT id, sim_number, sim_number2, status FROM sms_requests
-       WHERE user_id = $1 AND day = CURRENT_DATE ORDER BY id DESC LIMIT 1`, [req.user.id]);
+       WHERE user_id = $1 AND day = ${TODAY} ORDER BY id DESC LIMIT 1`, [req.user.id]);
     res.json({ request: rows[0] || null });
   } catch (err) {
     console.error('SMS request error:', err);
@@ -336,17 +350,21 @@ router.get('/requests/mine', async (req, res) => {
   }
 });
 
+// The agent asked again that day for one of request r's SIMs: the newer request is the one that counts (gateFor).
+const ASKED_AGAIN = `EXISTS (SELECT 1 FROM sms_requests n WHERE n.user_id = r.user_id AND n.day = r.day AND n.id > r.id
+  AND (n.sim_number IN (r.sim_number, r.sim_number2) OR n.sim_number2 IN (r.sim_number, r.sim_number2)))`;
+
 router.get('/requests', adminOnly, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT r.id, r.sim_number, r.sim_number2, r.reason, r.status, r.created_at, r.decided_at,
               COALESCE(NULLIF(u.full_name, ''), u.username) AS agent,
               COALESCE(NULLIF(d.full_name, ''), d.username) AS decided_by,
-              s1.kind AS kind1, s2.kind AS kind2
+              s1.kind AS kind1, s2.kind AS kind2, ${ASKED_AGAIN} AS asked_again
        FROM sms_requests r JOIN users u ON u.id = r.user_id LEFT JOIN users d ON d.id = r.decided_by
        LEFT JOIN sms_series s1 ON s1.prefix = LEFT(r.sim_number, 4)
        LEFT JOIN sms_series s2 ON s2.prefix = LEFT(r.sim_number2, 4)
-       WHERE r.day = CURRENT_DATE ORDER BY (r.status = 'pending') DESC, r.id DESC`);
+       WHERE r.day = ${TODAY} ORDER BY (r.status = 'pending') DESC, r.id DESC`);
     res.json({ requests: rows });
   } catch (err) {
     console.error('List SMS requests error:', err);
@@ -358,7 +376,7 @@ router.post('/requests/:id/decide', adminOnly, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE sms_requests SET status = $2, decided_by = $3, decided_at = NOW()
-       WHERE id = $1 AND status = 'pending' AND day = CURRENT_DATE RETURNING id, status`,
+       WHERE id = $1 AND status = 'pending' AND day = ${TODAY} RETURNING id, status`,
       [Number(req.params.id) || 0, req.body.approve === true ? 'approved' : 'rejected', req.user.id]);
     if (!rows[0]) return res.status(409).json({ error: 'This request was already decided or is from another day.' });
     res.json(rows[0]);
@@ -373,7 +391,7 @@ router.post('/requests/:id/revoke', adminOnly, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE sms_requests SET status = 'revoked', decided_by = $2, decided_at = NOW()
-       WHERE id = $1 AND status = 'approved' AND day = CURRENT_DATE RETURNING id, status, user_id, sim_number, sim_number2`,
+       WHERE id = $1 AND status = 'approved' AND day = ${TODAY} RETURNING id, status, user_id, sim_number, sim_number2`,
       [Number(req.params.id) || 0, req.user.id]);
     if (!rows[0]) return res.status(409).json({ error: 'Only an approval from today can be revoked.' });
     // The agent's blasts sending from those SIMs stop too: logged with that number, or from a phone that has it saved.
@@ -382,6 +400,22 @@ router.post('/requests/:id/revoke', adminOnly, async (req, res) => {
     res.json({ id: rows[0].id, status: rows[0].status });
   } catch (err) {
     console.error('Revoke SMS request error:', err);
+    res.status(500).json({ error: 'Server error.' });
+  }
+});
+
+// Approves a request revoked or rejected today, without the agent asking again.
+router.post('/requests/:id/reactivate', adminOnly, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `UPDATE sms_requests r SET status = 'approved', decided_by = $2, decided_at = NOW()
+       WHERE r.id = $1 AND r.status IN ('revoked', 'rejected') AND r.day = ${TODAY} AND NOT ${ASKED_AGAIN} RETURNING r.id, r.status`,
+      [Number(req.params.id) || 0, req.user.id]);
+    if (!rows[0]) return res.status(409).json({ error: "Only today's revoked or rejected request can be reactivated. If the agent asked again, decide the newer request." });
+    console.log(`SMS request ${rows[0].id} reactivated by ${req.user.username}`);
+    res.json(rows[0]);
+  } catch (err) {
+    console.error('Reactivate SMS request error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });

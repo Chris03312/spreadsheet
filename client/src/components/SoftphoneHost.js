@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useLayoutEffect, useState 
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { connectSocket } from '../lib/socket';
+import { setTimezone } from '../lib/timezone';
 import Softphone from './Softphone';
 
 // One softphone for the whole app, mounted once next to the pages, so it stays
@@ -26,7 +27,7 @@ export function SoftphoneHost({ children }) {
     setSocket(s);
     return () => { s.disconnect(); setSocket(null); };
   }, [token]);
-  // Admin on/off switches (Admin → Call settings), pushed live to every browser.
+  // Admin on/off switches (Admin → Softphone Settings), pushed live to every browser.
   const [switches, setSwitches] = useState({ softphone: true, calls: true, sms: true });
   useEffect(() => {
     if (!token || !socket) return undefined;
@@ -34,6 +35,15 @@ export function SoftphoneHost({ children }) {
       .then((r) => (r.ok ? r.json() : null)).then((s) => { if (s) setSwitches(s); }).catch(() => {});
     socket.on('softphone-switches', setSwitches);
     return () => socket.off('softphone-switches', setSwitches);
+  }, [token, socket]);
+  // The office timezone (Admin → Timezone), for every page.
+  useEffect(() => {
+    if (!token || !socket) return undefined;
+    const use = (d) => { if (d && d.timezone) setTimezone(d.timezone); };
+    fetch('/api/settings/timezone', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null)).then(use).catch(() => {});
+    socket.on('timezone', use);
+    return () => socket.off('timezone', use);
   }, [token, socket]);
   const callsOn = switches.softphone && switches.calls;
   const smsOn = switches.softphone && switches.sms;

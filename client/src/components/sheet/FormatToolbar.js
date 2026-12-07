@@ -1,18 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bold, Italic, Strikethrough, AlignLeft, AlignCenter, AlignRight, WrapText,
   Baseline, PaintBucket, Highlighter, RemoveFormatting, TableCellsMerge, ChevronDown, Filter, Undo2, Redo2, Minus, Plus,
   Paintbrush, MessageSquarePlus, Check, Printer, Grid2x2, ArrowDownToLine, RotateCw, Link, ChartColumn,
   ListFilter, Sigma, ChevronUp, Pencil, ArrowRightFromLine, Scissors,
 } from 'lucide-react';
-import { isOn, NUMBER_FORMATS, BASE_FONT_PX, stepDecimals } from '../../lib/sheetStyles';
+import { isOn, NUMBER_FORMATS, CUSTOM_FORMATS, formatSample, BASE_FONT_PX, DEFAULT_FONT, stepDecimals } from '../../lib/sheetStyles';
 
 const SIZES = [8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36];
-// Fonts offered (Windows has them all); none set = the grid's default, Arial.
+// Fonts offered (Windows has them all); none set = the grid's default, Calibri.
 const FONTS = ['Arial', 'Calibri', 'Cambria', 'Comic Sans MS', 'Courier New', 'Georgia', 'Inter', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 
 // A toolbar button with a drop-down list, like Google Sheets' "123 ▾" and font menus.
-// items: [{ label, on, onClick, style }]
+// items: [{ label, on, onClick, style, sample }]; sample: an example at the right; 'sep': a line
 function ToolbarMenu({ label, title, items, disabled, wide, icon }) {
   const [open, setOpen] = useState(null); // { left, top } or null
   const boxRef = useRef(null);
@@ -28,7 +29,7 @@ function ToolbarMenu({ label, title, items, disabled, wide, icon }) {
       <button
         type="button"
         className={`proto-fmt-btn proto-fmt-menu${wide ? ' wide' : ''}${icon ? ' icon' : ''}${open ? ' on' : ''}`}
-        onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOpen(open ? null : { left: Math.min(r.left, window.innerWidth - 240), top: r.bottom + 4 }); }}
+        onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setOpen(open ? null : { left: Math.min(r.left, window.innerWidth - 290), top: r.bottom + 4 }); }}
         disabled={disabled}
         title={title}
         aria-label={title}
@@ -38,15 +39,57 @@ function ToolbarMenu({ label, title, items, disabled, wide, icon }) {
         {icon || <span className="proto-fmt-menu-label">{label}</span>}<ChevronDown size={12} />
       </button>
       {open && (
-        <div className="grid-context-menu proto-fmt-dropdown" role="menu" style={{ left: Math.max(4, open.left), top: open.top }}>
-          {items.map((it) => (
+        <div className="grid-context-menu proto-fmt-dropdown" role="menu" style={{ left: Math.max(4, open.left), top: open.top, maxHeight: window.innerHeight - open.top - 8 }}>
+          {items.map((it, i) => (it === 'sep' ? <div key={`sep${i}`} className="grid-context-sep" role="separator" /> : (
             <button key={it.label} type="button" role="menuitemradio" aria-checked={!!it.on} className="grid-context-item" style={it.style} onClick={() => { setOpen(null); it.onClick(); }}>
               <span className="proto-fmt-check">{it.on && <Check size={13} />}</span>{it.label}
+              {it.sample && <span className="proto-fmt-sample">{it.sample}</span>}
             </button>
-          ))}
+          )))}
         </div>
       )}
     </div>
+  );
+}
+
+// The last custom formats used in this browser, offered again in the 123 menu.
+const recentFormats = () => {
+  try { const list = JSON.parse(localStorage.getItem('recentFormats')); return Array.isArray(list) ? list.filter((f) => typeof f === 'string') : []; } catch { return []; }
+};
+const rememberFormat = (fa) => {
+  try { localStorage.setItem('recentFormats', JSON.stringify([fa, ...recentFormats().filter((f) => f !== fa)].slice(0, 3))); } catch { /* storage off: not remembered */ }
+};
+
+// "Custom currency / date and time / number format": type a format or pick one, with an example.
+function CustomFormatModal({ title, current, onApply, onClose }) {
+  const [fa, setFa] = useState(current);
+  const sample = fa.trim() ? formatSample(fa.trim()) : null;
+  useEffect(() => {
+    const close = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [onClose]);
+  return createPortal(
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <form className="modal" role="dialog" aria-modal="true" aria-label={title} onSubmit={(e) => { e.preventDefault(); if (sample !== null) onApply(fa.trim()); }}>
+        <h2>{title}</h2>
+        <div className="form-group">
+          <label htmlFor="custom-format">Format</label>
+          <input id="custom-format" type="text" value={fa} onChange={(e) => setFa(e.target.value)} maxLength={60} autoFocus autoComplete="off" spellCheck={false} />
+        </div>
+        <p className="proto-fmt-preview" aria-live="polite">{sample !== null ? `Example: ${sample}` : fa.trim() ? 'This format is not valid.' : 'Type a format or pick one below.'}</p>
+        <div className="proto-fmt-presets">
+          {CUSTOM_FORMATS[title].map((f) => (
+            <button key={f} type="button" className={`grid-context-item${f === fa ? ' on' : ''}`} onClick={() => setFa(f)}>{f}<span className="proto-fmt-sample">{formatSample(f)}</span></button>
+          ))}
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={sample === null}>Apply</button>
+        </div>
+      </form>
+    </div>,
+    document.body
   );
 }
 
@@ -303,6 +346,10 @@ export default function FormatToolbar({
 
   const fa = (x.ct && x.ct.fa) || 'General';
   const setFormat = (f) => onPatch({ extra: { ct: f === 'General' ? null : { fa: f, t: f === '@' ? 's' : 'n' } } });
+  const [customTitle, setCustomTitle] = useState(null); // the open "Custom …" window
+  const menuFormats = NUMBER_FORMATS.flat().map((f) => f.fa);
+  const formatItem = (f) => ({ ...f, on: f.fa === fa, onClick: () => setFormat(f.fa) });
+  const others = [...new Set([fa, ...recentFormats()])].filter((f) => !menuFormats.includes(f));
   const quick = (label, title, f, extraClass = '') => (
     <button type="button" className={`proto-fmt-btn proto-fmt-text${extraClass}${fa === f ? ' on' : ''}`} onClick={() => setFormat(fa === f ? 'General' : f)} disabled={disabled} title={title} aria-pressed={fa === f}>{label}</button>
   );
@@ -334,17 +381,26 @@ export default function FormatToolbar({
         title="More formats"
         disabled={disabled}
         items={[
-          ...(NUMBER_FORMATS.some((f) => f.fa === fa) ? [] : [{ label: `Custom ${fa}`, on: true, onClick: () => {} }]),
-          ...NUMBER_FORMATS.map((f) => ({ label: f.label, on: f.fa === fa, onClick: () => setFormat(f.fa) })),
+          ...NUMBER_FORMATS.flatMap((group) => [...group.map(formatItem), 'sep']),
+          ...(others.length ? [...others.map((f) => formatItem({ label: f, fa: f, sample: formatSample(f) })), 'sep'] : []),
+          ...Object.keys(CUSTOM_FORMATS).map((title) => ({ label: title, onClick: () => setCustomTitle(title) })),
         ]}
       />
+      {customTitle && (
+        <CustomFormatModal
+          title={customTitle}
+          current={fa === 'General' || fa === '@' ? CUSTOM_FORMATS[customTitle][0] : fa}
+          onApply={(f) => { if (!menuFormats.includes(f)) rememberFormat(f); setFormat(f); setCustomTitle(null); }}
+          onClose={() => setCustomTitle(null)}
+        />
+      )}
       <span className="proto-fmt-sep" />
       <ToolbarMenu
-        label={x.ff || 'Arial'}
+        label={x.ff || DEFAULT_FONT}
         title="Font"
         wide
         disabled={disabled}
-        items={FONTS.map((f) => ({ label: f, on: (x.ff || 'Arial') === f, style: { fontFamily: f }, onClick: () => onPatch({ extra: { ff: f === 'Arial' ? null : f } }) }))}
+        items={FONTS.map((f) => ({ label: f, on: (x.ff || DEFAULT_FONT) === f, style: { fontFamily: f }, onClick: () => onPatch({ extra: { ff: f === DEFAULT_FONT ? null : f } }) }))}
       />
       <span className="proto-fmt-sep" />
       <button type="button" className="proto-fmt-btn" onClick={() => setSize(SIZES[Math.max(0, SIZES.findIndex((s) => s >= sizeNow) - 1)])} disabled={disabled || sizeNow <= SIZES[0]} title="Decrease font size" aria-label="Decrease font size"><Minus size={15} /></button>

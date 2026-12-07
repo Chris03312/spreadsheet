@@ -2,6 +2,7 @@
 // worker (workers/extractWorker.js), which builds the rows off the main thread.
 const pool = require('../db/pool');
 const rowOrder = require('./rowOrder');
+const { dayStart } = require('./timezone');
 
 // Rows from the ticked tabs of a campaign's spreadsheets (optionally only those
 // uploaded in a date range), keeping only rows with a value in the `require`
@@ -22,8 +23,8 @@ async function matchingTabs({ campaignId, sheetIds, upFrom, upTo }) {
      JOIN cells c ON c.spreadsheet_id = sp.id AND c.sheet_id = sh.id AND c.row_index = h.rid
      WHERE sp.campaign_id = $1 AND sp.deleted_at IS NULL
        AND ($2::int[] IS NULL OR sh.id = ANY($2::int[]))
-       AND ($3::date IS NULL OR sp.created_at >= $3::date)
-       AND ($4::date IS NULL OR sp.created_at < $4::date + 1)
+       AND ($3::date IS NULL OR sp.created_at >= ${dayStart('$3::date')})
+       AND ($4::date IS NULL OR sp.created_at < ${dayStart('$4::date + 1')})
      ORDER BY sp.name, sp.id, sh.position, sh.id, c.col_index`,
     [campaignId, sheetIds, upFrom, upTo]
   );

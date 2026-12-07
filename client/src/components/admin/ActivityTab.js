@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FolderOpen, Loader2, RefreshCw, Search } from 'lucide-react';
+import { ExternalLink, FileSpreadsheet, FolderOpen, Loader2, MessageSquare, Phone, RefreshCw, Search } from 'lucide-react';
 import { cellRef } from '../../lib/format';
 import { usePaged } from './Pager';
+import PageTabs from './PageTabs';
 
-const TYPES = [['', 'All'], ['sheets', 'Spreadsheets'], ['calls', 'Calls'], ['sms', 'SMS']];
+const TYPES = [['', 'All'], ['sheets', 'Spreadsheets', FileSpreadsheet], ['calls', 'Calls', Phone], ['sms', 'SMS', MessageSquare]];
 const SHEET_KINDS = [['', 'All changes'], ['edit', 'Edits'], ['reverted', 'Reverted'], ['sheet', 'Sheet changes']];
 const CALL_STATES = { completed: 'answered', no_answer: 'no answer', busy: 'busy', failed: 'failed', voicemail: 'voicemail' };
 const mmss = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
@@ -105,9 +106,7 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
           <h2>Activity</h2>
           <p className="page-subtitle">Spreadsheet changes (cell edits, refused Dialing Times, rows, tabs, restores, formatting, comments), calls and SMS blasts, newest first. Agents never see this page.</p>
         </div>
-        <button className="btn btn-sm btn-secondary" onClick={() => load()} disabled={loading}>
-          <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
-        </button>
+        <PageTabs label="Activity page" pages={TYPES} value={type} onChange={setType} />
       </div>
 
       <div className="admin-filters">
@@ -123,16 +122,14 @@ export default function ActivityTab({ entries, spreadsheets, users, headers, onO
           <option value="">All spreadsheets</option>
           {spreadsheets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
-        <div className="segmented" role="group" aria-label="Type">
-          {TYPES.map(([v, l]) => (
-            <button key={v} className={type === v ? 'active' : ''} aria-pressed={type === v} onClick={() => setType(v)}>{l}</button>
-          ))}
-        </div>
         {type === 'sheets' && (
           <select value={sheetKind} onChange={(e) => setSheetKind(e.target.value)} aria-label="Spreadsheet change">
             {SHEET_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         )}
+        <button className="btn btn-sm btn-secondary live-refresh" onClick={() => load()} disabled={loading}>
+          <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
+        </button>
       </div>
 
       {error && <div className="error-msg">{error}</div>}

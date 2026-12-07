@@ -299,8 +299,8 @@ router.get('/:id/my-access', async (req, res) => {
   }
 });
 
-// Duplicate into the caller's own file: all sheets, cells, styles and column
-// widths.
+// Duplicate into the caller's own file: all sheets, cells, styles, column
+// widths and row heights.
 // Runs as a background job (a big spreadsheet takes a while to copy); responds
 // 202 with the job, the browser polls GET /api/jobs/:id.
 router.post('/:id/duplicate', requireSpreadsheetAccess('view'), async (req, res) => {
@@ -352,7 +352,7 @@ router.post('/:id/duplicate', requireSpreadsheetAccess('view'), async (req, res)
       await client.query(
         `INSERT INTO spreadsheet_layouts (spreadsheet_id, sheet_id, layout_type, index, size)
          SELECT $1, $2, layout_type, index, size
-         FROM spreadsheet_layouts WHERE spreadsheet_id = $3 AND sheet_id = $4 AND layout_type = 'col_width'`,
+         FROM spreadsheet_layouts WHERE spreadsheet_id = $3 AND sheet_id = $4`,
         params
       );
     }

@@ -541,6 +541,7 @@ router.delete('/users/:userId', admin, async (req, res) => {
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found.' });
     res.json({ message: 'User deleted successfully.' });
   } catch (err) {
+    console.error('Delete user error:', err);
     res.status(500).json({ error: 'Server error.' });
   }
 });

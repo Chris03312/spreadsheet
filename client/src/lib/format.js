@@ -33,7 +33,7 @@ export function formatTime(ts, withSeconds = false) {
 
 // 24h "HH:MM:SS" wall-clock time, used for the dialing/talk/end time columns.
 export const clockTime = (d = new Date()) =>
-  d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  d.toLocaleTimeString('en-US', { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 // Short date "MM/DD/YYYY", used by the Ctrl+; shortcut.
 export const shortDate = (d = new Date()) => d.toLocaleDateString('en-US');
@@ -41,7 +41,7 @@ export const shortDate = (d = new Date()) => d.toLocaleDateString('en-US');
 // Wrap-up date fields: the picker speaks 2026-11-27, the sheet keeps 11/27/2026 (as Ctrl+; writes).
 export const sheetDate = (iso) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
-  return m ? shortDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : '';
+  return m ? `${Number(m[2])}/${Number(m[3])}/${m[1]}` : '';
 };
 export const isoDate = (text) => {
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text || '');

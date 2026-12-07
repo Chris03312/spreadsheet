@@ -12,6 +12,7 @@ import SmsTab from './softphone/SmsTab';
 import CallHistory from './CallHistory';
 import { callResultFor, isCompletePtp, PTP_FILL } from '../lib/callResult';
 import { formatDuration, clockTime, sheetDate, isoDate } from '../lib/format';
+import { officeHour } from '../lib/timezone';
 
 const STATUS_LABEL = { idle: 'Ready', incoming: 'Incoming', ringing: 'Dialing…', answered: 'In Call', error: 'Error' };
 const STATUS_COLOR = { idle: 'var(--text-muted)', incoming: 'var(--warning)', ringing: 'var(--warning)', answered: 'var(--success)', error: 'var(--danger)' };
@@ -65,6 +66,9 @@ function backToSheet() {
   else if (document.activeElement) document.activeElement.blur();
 }
 
+// Per browser tab (sessionStorage), kept on refresh.
+const remembered = (key) => { try { return sessionStorage.getItem(key); } catch { return null; } };
+
 export default function Softphone({
   socket, spreadsheetId, sheetId, token,
   callsOn = true, smsOn = true, // admin switches: off hides that part
@@ -81,7 +85,7 @@ export default function Softphone({
 }) {
   // Tabs: Queue | Dialer (Call while talking, Result after) | History.
   // The Queue tab is always there; outside a spreadsheet it says so.
-  const [tab, setTab] = useState('queue');
+  const [tab, setTab] = useState(() => { const t = remembered('softphoneTab'); return ['queue', 'dialer', 'sms', 'history'].includes(t) ? t : 'queue'; });
   // After an outbound call from a row: the agent must pick a result before the next call.
   const [wrapUp, setWrapUp] = useState(null); // { row, number, talk } | null
   const [result, setResult] = useState('');
@@ -107,7 +111,14 @@ export default function Softphone({
       timers.forEach(clearTimeout);
     };
   }, [socket]);
-  const [minimized, setMinimized] = useState(true); // docked in the toolbar until expanded
+  const [minimized, setMinimized] = useState(() => remembered('softphoneOpen') !== '1'); // docked in the toolbar until expanded
+  // A refresh leaves the softphone as it was: open or minimized, on the same tab.
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('softphoneOpen', minimized ? '0' : '1');
+      sessionStorage.setItem('softphoneTab', tab);
+    } catch { /* storage off: not remembered */ }
+  }, [minimized, tab]);
   const [historyOpen, setHistoryOpen] = useState(false); // History drawer, left of the docked softphone
   // On a spreadsheet the open softphone docks as a full-height column on the
   // right (the sheet narrows, nothing hides behind it); its History opens as a
@@ -507,10 +518,9 @@ export default function Softphone({
   const isCallback = /call\s*-?\s*back/i.test(result);
   const callbackChoices = (() => {
     const now = new Date();
-    const at = (h, dayOffset = 0) => { const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(h, 0, 0, 0); return d; };
     const list = [['In 1 hour', new Date(now.getTime() + 3600e3)]];
-    if (now.getHours() < 17) list.push(['Today 5:00 PM', at(17)]);
-    list.push(['Tomorrow 9:00 AM', at(9, 1)]);
+    if (now < officeHour(17)) list.push(['Today 5:00 PM', officeHour(17)]);
+    list.push(['Tomorrow 9:00 AM', officeHour(9, 1)]);
     return list;
   })();
   const dialerTabLabel = wrapUp ? 'Result' : inCall ? 'Call' : 'Dialer';
@@ -599,7 +609,7 @@ export default function Softphone({
           </div>
 
           {errorText && <div className="softphone-sms-msg error">{errorText}</div>}
-          {flash && <div className="softphone-sms-msg">{flash}</div>}
+          {flash && <div className="softphone-sms-msg note">{flash}</div>}
 
           {/* Queue: kept mounted (hidden) so it can move on after a call from any tab. */}
           <div className="softphone-tabbody softphone-queue" hidden={tab !== 'queue' || !callsOn}>
@@ -734,7 +744,7 @@ export default function Softphone({
                         aria-label="Number to call"
                         value={phoneNumber}
                         onChange={(e) => setPhoneNumber(e.target.value)}
-                        placeholder="Enter number…"
+                        placeholder="09…, 639… or +639…"
                         disabled={status !== 'idle'}
                       />
                     </div>

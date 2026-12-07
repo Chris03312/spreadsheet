@@ -2,6 +2,7 @@
 // Mounted at /api/campaigns behind `authenticate`.
 const express = require('express');
 const pool = require('../db/pool');
+const { TODAY, dayStart } = require('../lib/timezone');
 const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
@@ -66,7 +67,7 @@ router.get('/:id/summary', adminOnly, async (req, res) => {
       pool.query(
         `SELECT COUNT(*)::int AS calls, COUNT(*) FILTER (WHERE l.talk_duration > 0)::int AS answered
          FROM call_logs l JOIN spreadsheets s ON s.id = l.spreadsheet_id
-         WHERE s.campaign_id = $1 AND l.started_at >= date_trunc('day', NOW())`,
+         WHERE s.campaign_id = $1 AND l.created_at >= ${dayStart(TODAY)} -- started_at is UTC`,
         [req.params.id]
       ),
     ]);

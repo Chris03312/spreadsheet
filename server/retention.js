@@ -9,7 +9,7 @@
  * Call recordings are kept RECORDING_DAYS, then the file is deleted and its
  * call log keeps no link (the call history entry itself stays).
  *
- * Runs once a night, starting at 12 AM (server time), and only between 12 AM and
+ * Runs once a night, starting at 12 AM (office time: lib/timezone.js), and only between 12 AM and
  * 7 AM: one spreadsheet per statement, and whatever is left at 7 AM waits for
  * the next night, so a big delete never lands in working hours.
  */
@@ -18,12 +18,14 @@ const fs = require('fs');
 const path = require('path');
 const pool = require('./db/pool');
 const rowOrder = require('./lib/rowOrder');
+const { getTimezone, officeClock } = require('./lib/timezone');
 const { RECORDINGS_DIR, isRecordingName } = require('./lib/recordings');
 
 const RETENTION_DAYS = 31;
 const RECORDING_DAYS = 7; // call recordings: deleted one week after upload
 const WINDOW_END = 7; // cleanup runs from 12 AM until 7 AM
-const inWindow = () => new Date().getHours() < WINDOW_END;
+const officeNow = async () => officeClock(new Date(), await getTimezone());
+const inWindow = async () => (await officeNow()).getUTCHours() < WINDOW_END;
 let timer = null;
 let lastRunDay = null;
 
@@ -35,7 +37,7 @@ async function purgeExpired() {
     [RETENTION_DAYS]
   );
   for (const sp of rows) {
-    if (!inWindow()) break; // 7 AM: the rest waits for tonight
+    if (!(await inWindow())) break; // 7 AM: the rest waits for tonight
     try {
       const { rows: sheets } = await pool.query('SELECT id FROM sheets WHERE spreadsheet_id = $1', [sp.id]);
       await pool.query('DELETE FROM spreadsheets WHERE id = $1', [sp.id]); // cascades to everything in it
@@ -81,10 +83,10 @@ async function purgeRecordings() {
   return deleted;
 }
 
-function check() {
-  const now = new Date();
-  const today = now.toDateString();
-  if (!inWindow() || lastRunDay === today) return;
+async function check() {
+  const now = await officeNow();
+  const today = now.toISOString().slice(0, 10);
+  if (now.getUTCHours() >= WINDOW_END || lastRunDay === today) return;
   lastRunDay = today;
   purgeExpired().catch((err) => console.error('[Retention] error:', err.message))
     .then(purgeRecordings).catch((err) => console.error('[Retention] recordings error:', err.message));
@@ -93,8 +95,9 @@ function check() {
 function startRetention() {
   if (timer) return;
   console.log(`[Retention] Spreadsheets older than ${RETENTION_DAYS} days are deleted nightly (12 AM-${WINDOW_END} AM), recordings after ${RECORDING_DAYS} days`);
-  timer = setInterval(check, 10 * 60 * 1000); // every 10 minutes, acts once a night (12 AM-7 AM)
-  check();
+  const run = () => check().catch((err) => console.error('[Retention] error:', err.message));
+  timer = setInterval(run, 10 * 60 * 1000); // every 10 minutes, acts once a night (12 AM-7 AM)
+  run();
 }
 
 module.exports = { startRetention, purgeExpired, purgeRecordings, RETENTION_DAYS, RECORDING_DAYS };

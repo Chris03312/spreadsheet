@@ -51,11 +51,12 @@ export default function SmsSettingsTab({ headers }) {
     }
   };
 
-  // approve: true / false decides a waiting request; 'revoke' takes back an approval.
+  // approve: true / false decides a waiting request; 'revoke' takes back an approval, 'reactivate' gives it (back).
   const decide = async (id, approve) => {
     setBusy(`r${id}`);
+    setMsg(null);
     try {
-      if (approve === 'revoke') await api(`/requests/${id}/revoke`, 'POST');
+      if (typeof approve === 'string') await api(`/requests/${id}/${approve}`, 'POST');
       else await api(`/requests/${id}/decide`, 'POST', { approve });
     } catch (err) {
       setMsg({ ok: false, text: err.message });
@@ -108,7 +109,7 @@ export default function SmsSettingsTab({ headers }) {
 
       <section className="admin-section">
         <h2>Requests today {pending > 0 && <span className="admin-live-badge">{pending} waiting</span>}</h2>
-        <p className="page-subtitle">Agents ask here to send from a bad-series SIM. Updates every 10 seconds; requests end at midnight.</p>
+        <p className="page-subtitle">Agents ask here to send from a bad-series SIM. Updates every 10 seconds; requests end at midnight. Reactivate approves a revoked or rejected request again, without the agent asking.</p>
         {requests.length === 0 ? (
           <div className="goip-updated">No requests today.</div>
         ) : (
@@ -124,10 +125,10 @@ export default function SmsSettingsTab({ headers }) {
                     <td>{[[r.sim_number, r.kind1], [r.sim_number2, r.kind2]].filter(([n]) => n).map(([n, k]) => (
                       <div key={n} className={`sms-req-series ${k || 'unknown'}`}>{k ? `${k === 'good' ? 'Good' : 'Bad'} (${n.slice(0, 4)})` : `Unknown (${n.slice(0, 4)})`}</div>
                     ))}</td>
-                    <td><span className={`sms-req ${r.status}`}>{r.status === 'pending' ? 'Waiting' : r.status === 'approved' ? 'Approved' : r.status === 'revoked' ? 'Revoked' : 'Rejected'}</span></td>
+                    <td><span className={`sms-req ${r.status}`}>{r.status === 'pending' ? 'Waiting' : r.status === 'approved' ? 'Approved' : r.status === 'revoked' ? 'Revoked' : 'Rejected'}</span>{r.decided_by && <div className="goip-updated">By {r.decided_by}</div>}</td>
                     <td>
-                      {r.status === 'pending' || r.status === 'approved' ? (
-                        // A ⋮ menu, so a stray click can't approve, reject or revoke.
+                      {r.status === 'pending' || r.status === 'approved' || !r.asked_again ? (
+                        // A ⋮ menu, so a stray click can't change a request.
                         <button
                           type="button"
                           className="btn btn-sm btn-secondary"
@@ -142,7 +143,7 @@ export default function SmsSettingsTab({ headers }) {
                               y: b.bottom + 4,
                               items: r.status === 'approved'
                                 ? [{ label: 'Revoke approval', onClick: () => decide(r.id, 'revoke'), danger: true }]
-                                : [
+                                : r.status !== 'pending' ? [{ label: 'Reactivate', onClick: () => decide(r.id, 'reactivate') }] : [
                                   { label: 'Approve', onClick: () => decide(r.id, true) },
                                   { label: 'Reject', onClick: () => decide(r.id, false), danger: true },
                                 ],
@@ -151,7 +152,7 @@ export default function SmsSettingsTab({ headers }) {
                         >
                           <MoreVertical size={14} />
                         </button>
-                      ) : <span className="goip-updated">{r.decided_by ? `By ${r.decided_by}` : '—'}</span>}
+                      ) : <span className="goip-updated">Asked again</span>}
                     </td>
                   </tr>
                 ))}

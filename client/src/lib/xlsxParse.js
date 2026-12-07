@@ -60,8 +60,25 @@ const BORDER = {
   mediumDashed: [2, 1], mediumDashDot: [2, 1], mediumDashDotDot: [2, 1], slantDashDot: [2, 1], medium: [2, 0],
   thick: [3, 0], double: [3, 0],
 };
-const EXCEL_DEFAULT_FONT = 'Calibri'; // left out so plain cells stay unstyled (the grid's own font)
+const EXCEL_DEFAULT_FONT = 'Calibri'; // left out so plain cells stay unstyled (the grid's default: sheetStyles.js)
 export const MAX_MERGES = 20000; // per tab
+export const MAX_ROW_HEIGHTS = 10000; // per tab; rows past this get the normal height
+
+/** Rows whose height isn't the normal one, as { row: px }. `normalPt`: the tab's own default height. */
+export function importedRowHeights(ws, lastRow, normalPt) {
+  const out = {};
+  const rows = ws['!rows'] || [];
+  let n = 0;
+  for (let r = 0; r <= lastRow && n < MAX_ROW_HEIGHTS; r += 1) {
+    const row = rows[r] || {};
+    const px = Math.round(((row.hpt || normalPt || 15) * 4) / 3);
+    // 18–21 px is Excel's and Google's normal row: those keep the grid's own height.
+    if (row.hidden || (px >= 18 && px <= 21)) continue;
+    out[r] = Math.max(14, px);
+    n += 1;
+  }
+  return out;
+}
 
 /** A cell's borders as { t, r, b, l: [width, '#RRGGBB', dashed] }, or null. */
 function importedBorders(border) {
@@ -162,6 +179,7 @@ export async function parseWorkbooksForImport(files, onProgress) {
       const cells = [];
       const styles = [];
       const colWidths = {};
+      let rowHeights = {};
       let merges = [];
       if (ws['!ref']) {
         // Cells keep their place (a title in B3 stays in B3), like Google Sheets' import.
@@ -180,6 +198,7 @@ export async function parseWorkbooksForImport(files, onProgress) {
             styles.push({ row: r, col: c, ...style });
           }
         }
+        rowHeights = importedRowHeights(ws, lastRow, exWs && exWs.properties && exWs.properties.defaultRowHeight);
         merges = importedMerges(ws, { s: { r: 0, c: 0 } }, lastRow, lastCol);
         (ws['!cols'] || []).forEach((col, c) => {
           if (col && col.wpx && c <= lastCol) colWidths[c] = Math.max(20, Math.round(col.wpx));
@@ -187,7 +206,7 @@ export async function parseWorkbooksForImport(files, onProgress) {
       }
       cellCount += cells.length;
       const tab = files.length === 1 ? String(name) : wb.SheetNames.length === 1 ? baseOf(fileName) : `${baseOf(fileName)} - ${name}`;
-      sheets.push({ name: uniqueTab(tab), cells, styles, colWidths, merges });
+      sheets.push({ name: uniqueTab(tab), cells, styles, colWidths, rowHeights, merges });
     });
   }
 

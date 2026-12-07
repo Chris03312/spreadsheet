@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const pool = require('../db/pool');
+const { getTimezone, officeClock } = require('./timezone');
 const { normalizePhone } = require('./phone');
 const rowOrder = require('./rowOrder');
 
@@ -62,9 +63,9 @@ async function friendlyName(logId, recordingId) {
   );
   const c = rows[0];
   if (!c) return null;
-  const t = new Date(c.started_at || Date.now());
+  const t = officeClock(new Date(c.started_at || Date.now()), await getTimezone());
   const p2 = (n) => String(n).padStart(2, '0');
-  const stamp = `${t.getFullYear()}${p2(t.getMonth() + 1)}${p2(t.getDate())}-${p2(t.getHours())}${p2(t.getMinutes())}${p2(t.getSeconds())}`;
+  const stamp = `${t.getUTCFullYear()}${p2(t.getUTCMonth() + 1)}${p2(t.getUTCDate())}-${p2(t.getUTCHours())}${p2(t.getUTCMinutes())}${p2(t.getUTCSeconds())}`;
   const parts = [namePart(c.agent) || 'agent', namePart(await leadName(c.sheet_id, c.row_index)), digits(c.phone_number).slice(0, 15), stamp];
   const base = parts.filter(Boolean).join('_');
   let name = `${base}.m4a`;

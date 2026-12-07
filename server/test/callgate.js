@@ -38,7 +38,7 @@ srv.listen(18084, async () => {
   seen.length = 0;
 
   const info = await softphone.originateCall('+639171234567', { userId: 1 });
-  assert.deepStrictEqual(seen[0], ['POST', '/api/v1/calls', 'Basic ' + Buffer.from('u:p').toString('base64'), '{"call":{"phoneNumber":"09171234567"}}']);
+  assert.deepStrictEqual(seen[0], ['POST', '/api/v1/calls', 'Basic ' + Buffer.from('u:p').toString('base64'), '{"call":{"phoneNumber":"+639171234567"}}'], 'dialed as typed');
   assert.ok(softphone.isUserBusy(1));
   assert.ok(!softphone.isUserBusy(2), 'each agent has their own phone');
   await assert.rejects(softphone.originateCall('09171234567', { userId: 1 }), /already on a call/, 'phone really on a call: blocked');
@@ -77,6 +77,13 @@ srv.listen(18084, async () => {
   await softphone.originateCall('+1 (555) 123-4567', { userId: 1 });
   assert.ok(seen.some((s) => s[1] === '/api/v1/calls' && s[3] === '{"call":{"phoneNumber":"+15551234567"}}'), 'non-PH number dialed as typed');
   await softphone.hangupCall(null, 1);
+  // On the do-not-call list (the fake DB finds a row for it): refused however it is typed.
+  phones['09170000000'] = {};
+  seen.length = 0;
+  for (const n of ['09170000000', '639170000000', '+639170000000', '+63 917 000 0000', '9170000000']) {
+    await assert.rejects(softphone.originateCall(n, { userId: 1 }), /do-not-call/, n);
+  }
+  assert.strictEqual(seen.length, 0, 'the phone is never told to call it');
   await assert.rejects(softphone.originateCall('abc', { userId: 1 }), /Enter a number/, 'nothing dialable');
 
   console.log('ok');

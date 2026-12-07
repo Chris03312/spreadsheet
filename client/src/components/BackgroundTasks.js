@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Loader2, CheckCircle2, XCircle, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAuth } from '../AuthContext';
+import { useConfirm } from './ConfirmDialog';
 import { subscribe, dismissTask, cancelTask, setTokenGetter, downloadJobFile } from '../lib/backgroundTasks';
 
 const AUTO_HIDE_MS = 5000;
@@ -12,6 +13,7 @@ const FADE_MS = 400; // matches the .bg-task.leaving transition
 export default function BackgroundTasks() {
   const { token } = useAuth();
   const navigate = useNavigate();
+  const confirm = useConfirm();
   const [tasks, setTasks] = useState([]);
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -78,7 +80,7 @@ export default function BackgroundTasks() {
             {t.status === 'done' && t.fileJobId && (
               <button
                 className="bg-task-open"
-                onClick={() => downloadJobFile(t.fileJobId, t.fileName).catch((err) => window.alert(err.message))}
+                onClick={() => downloadJobFile(t.fileJobId, t.fileName).catch((err) => confirm({ title: 'Download failed', message: err.message, confirmLabel: 'OK', cancelLabel: null }))}
               >
                 Download
               </button>

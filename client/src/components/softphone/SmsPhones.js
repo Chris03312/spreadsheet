@@ -50,6 +50,7 @@ export default function SmsPhones({ token, onChanged }) {
         config={current || { url: '', username: '', hasPassword: false, sim1: '', sim2: '' }}
         token={token}
         onSaved={saved}
+        onUpdated={async () => { setDevices(await load()); onChanged(); }}
       />
     </>
   );

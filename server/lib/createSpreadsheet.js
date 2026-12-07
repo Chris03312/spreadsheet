@@ -32,16 +32,18 @@ async function insertStyles(client, spreadsheetId, sheetId, styles) {
   return list.reduce((m, p) => (p[0] > m ? p[0] : m), -1);
 }
 
-// Imported column widths ({ col: px }), with the same minimum as the layout route.
-async function insertColWidths(client, spreadsheetId, sheetId, colWidths) {
-  const entries = Object.entries(colWidths || {})
-    .map(([c, w]) => [Number(c), Number(w)])
-    .filter(([c, w]) => Number.isInteger(c) && c >= 0 && c < 10000 && Number.isInteger(w) && w >= 20 && w <= 2000);
+// Imported column widths ({ col: px }) or row heights ({ row: px }; the row id, which equals
+// the row number at import), at most 10,000 of each.
+async function insertSizes(client, spreadsheetId, sheetId, type, sizes, min) {
+  const entries = Object.entries(sizes || {})
+    .map(([i, px]) => [Number(i), Number(px)])
+    .filter(([i, px]) => Number.isInteger(i) && i >= 0 && i < 1000000 && Number.isInteger(px) && px >= min && px <= 2000)
+    .slice(0, 10000);
   if (!entries.length) return;
   await client.query(
     `INSERT INTO spreadsheet_layouts (spreadsheet_id, sheet_id, layout_type, index, size, updated_at)
-     SELECT $1, $2, 'col_width', c, w, NOW() FROM unnest($3::int[], $4::int[]) AS t(c, w)`,
-    [spreadsheetId, sheetId, entries.map((e) => e[0]), entries.map((e) => e[1])]
+     SELECT $1, $2, $5, i, px, NOW() FROM unnest($3::int[], $4::int[]) AS t(i, px)`,
+    [spreadsheetId, sheetId, entries.map((e) => e[0]), entries.map((e) => e[1]), type]
   );
 }
 
@@ -78,7 +80,8 @@ async function createWithSheets(client, { name, description, createdBy, campaign
     const cells = Array.isArray(sheets[i].cells) ? sheets[i].cells : [];
     await upsertCells(client, spreadsheetId, sheetId, cells, createdBy);
     const lastStyledRow = await insertStyles(client, spreadsheetId, sheetId, Array.isArray(sheets[i].styles) ? sheets[i].styles : []);
-    await insertColWidths(client, spreadsheetId, sheetId, sheets[i].colWidths);
+    await insertSizes(client, spreadsheetId, sheetId, 'col_width', sheets[i].colWidths, 20);
+    await insertSizes(client, spreadsheetId, sheetId, 'row_height', sheets[i].rowHeights, 14);
     await insertMerges(client, spreadsheetId, sheetId, sheets[i].merges);
     // Row order (lib/rowOrder.js): row ids 0..last row (with a value or formatting), in the file's order.
     const lastRow = cells.reduce((m, c) => (Number(c.row) > m ? Number(c.row) : m), -1);

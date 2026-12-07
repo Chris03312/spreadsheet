@@ -212,6 +212,7 @@ async function deleteRows(client, spreadsheetId, sheetId, pos, count) {
   for (const t of ['cells', 'cell_styles', 'cell_comments', 'cell_history']) {
     await client.query(`DELETE FROM ${t} WHERE ${scope}`, params);
   }
+  await client.query("DELETE FROM spreadsheet_layouts WHERE spreadsheet_id = $1 AND sheet_id = $2 AND layout_type = 'row_height' AND index = ANY($3::int[])", params);
   await client.query(`UPDATE call_logs SET row_index = -1 WHERE ${scope}`, params);
   await client.query(`UPDATE scheduled_calls SET row_index = NULL WHERE ${scope}`, params);
   return rids;

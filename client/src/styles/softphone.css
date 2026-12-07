@@ -859,7 +859,8 @@
 @media (max-height: 560px) and (min-width: 481px) {
   .softphone-panel.tabbed:not(.minimized) { height: calc(100vh - 18px); top: 9px !important; }
 }
-.softphone-panel.tabbed .softphone-sms-msg { margin: 7px 12.5px 0; padding: 6.5px 9px; border-radius: 7px; background: #fef7e0; color: #7a4f01; font-size: 10px; flex-shrink: 0; }
+.softphone-panel.tabbed .softphone-sms-msg { margin: 7px 12.5px 0; padding: 6.5px 9px; border-radius: 7px; background: #e6f4ea; color: #0d652d; font-size: 10px; flex-shrink: 0; }
+.softphone-panel.tabbed .softphone-sms-msg.note { background: #fef7e0; color: #7a4f01; }
 .softphone-panel.tabbed .softphone-sms-msg.error { background: #fce8e6; color: #a50e0e; }
 
 .softphone-empty { margin: 21.5px 11px; text-align: center; font-size: 11.5px; color: var(--text-muted); }
