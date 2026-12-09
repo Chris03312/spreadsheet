@@ -16,7 +16,7 @@ android {
         //noinspection ExpiredTargetSdkVersion
         targetSdk 28
         // Same package as v1: installs over it and keeps its login and recordings.
-        versionCode 7
+        versionCode 8
         versionName '2.5'
     }
 

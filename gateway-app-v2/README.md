@@ -25,7 +25,7 @@ PC server  <-- recording (.m4a) after the call --> ▶ Play in the row's Call Hi
 1. Copy `CallGateway.apk` to the phone and open it. Allow installing from this source.
 2. Open **Call Gateway**. Both switches start **off** on a new install. Switch on **Call Gateway**
    (and **SMS Gateway** if the phone sends texts); each asks only for its own permissions.
-   The **Setup** card on Home shows what each still needs. In **Call Settings → Call Gateway setup** tap, in order:
+   The switches are on Home only; the Call Settings and SMS Settings tiles show how many items each still needs. In **Call Settings → Call Gateway setup** tap, in order:
    - **Allow phone, microphone and call log**, and allow everything.
    - **Turn on recording (Accessibility → Call Gateway)** (Android 10+ only). Find *Call Gateway*
      under Accessibility / Downloaded apps and switch it on. Without it, Android 10+ blocks

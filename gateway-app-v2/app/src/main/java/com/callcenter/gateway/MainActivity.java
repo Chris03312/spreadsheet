@@ -257,13 +257,7 @@ public class MainActivity extends Activity {
             page.postDelayed(() -> { if (screen == Screen.HOME) show(Screen.HOME); }, 800);
         });
         status.addView(toggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        smsSwitch(status, Screen.HOME); // calls and SMS switched on and off from Home
-
-        // Setup: what each gateway still needs, each opening its own checklist.
-        LinearLayout setup = card(page);
-        setup.addView(sectionLabel("Setup"));
-        checkRow(setup, problems == 0 ? "Call Gateway: set up" : "Call Gateway: " + problems + " to set up", problems == 0, "Set up", v -> show(Screen.SETTINGS));
-        checkRow(setup, smsProblems == 0 ? "SMS Gateway: set up" : "SMS Gateway: " + smsProblems + " to set up", smsProblems == 0, "Set up", v -> show(Screen.SMS));
+        smsSwitch(status); // calls and SMS switched on and off from Home only
 
         // What to type into the softphone
         LinearLayout login = card(page);
@@ -550,7 +544,7 @@ public class MainActivity extends Activity {
         parent.addView(row);
     }
 
-    /** What still blocks calls or recording (Home's Setup card, Call Settings). */
+    /** What still blocks calls or recording (Home's Call Settings tile, Call Settings). */
     private List<String> callProblems() {
         List<String> p = new ArrayList<>();
         if (!granted(Manifest.permission.CALL_PHONE) || !granted(Manifest.permission.READ_PHONE_STATE)) p.add("phone");
@@ -561,7 +555,7 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    /** What still blocks sending texts (Home's Setup card, SMS Settings). Reading the SIMs is optional. */
+    /** What still blocks sending texts (Home's SMS Settings tile, SMS Settings). Reading the SIMs is optional. */
     private List<String> smsProblems() {
         List<String> p = new ArrayList<>();
         if (!granted(Manifest.permission.SEND_SMS)) p.add("sms");
@@ -629,8 +623,8 @@ public class MainActivity extends Activity {
 
     // ---- SMS ----
 
-    /** The SMS Gateway on/off switch, on Home and on SMS Settings (then redraws `back`). */
-    private void smsSwitch(LinearLayout parent, Screen back) {
+    /** The SMS Gateway on/off switch, on Home. */
+    private void smsSwitch(LinearLayout parent) {
         boolean on = prefs.smsEnabled();
         Switch toggle = new Switch(this);
         toggle.setText(on ? "SMS Gateway on" : "SMS Gateway off");
@@ -646,7 +640,7 @@ public class MainActivity extends Activity {
             else if (s == null) GatewayService.start(this);
             else s.restartSmsServer();
             if (checked) request(Manifest.permission.SEND_SMS); // only SMS: no call permissions
-            show(back);
+            show(Screen.HOME);
         });
         parent.addView(toggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
@@ -662,7 +656,7 @@ public class MainActivity extends Activity {
         if (!on) {
             color = MUTED;
             headline = "Off";
-            detail = "The softphone can't send texts through this phone.";
+            detail = "The softphone can't send texts through this phone. Switch on SMS Gateway on Home.";
         } else if (service == null) {
             color = AMBER;
             headline = "Starting…";
@@ -698,7 +692,6 @@ public class MainActivity extends Activity {
             d.setPadding(0, dp(6), 0, 0);
             status.addView(d);
         }
-        smsSwitch(status, Screen.SMS);
 
         LinearLayout check = card(page);
         check.addView(sectionLabel("SMS Gateway setup"));
@@ -811,7 +804,7 @@ public class MainActivity extends Activity {
         guideSection(page, "1. Set up this phone (once)", new String[] {
                 "Put a SIM with load in the phone and connect it to the office Wi-Fi.",
                 "The office Wi-Fi doesn't need internet. If the phone says \"This network has no internet access\", choose Stay connected (and \"Don't ask again\"). Calls use the SIM, not the internet.",
-                "On Home, switch on Call Gateway (it starts off) and allow what it asks. Then open Call Settings and tap every button in Call Gateway setup until every item shows a green dot. The Setup card on Home shows what is left.",
+                "On Home, switch on Call Gateway (it starts off) and allow what it asks. Then open Call Settings and tap every button in Call Gateway setup until every item shows a green dot. The Call Settings tile on Home shows how many are left.",
                 "Android 10 or newer: in Accessibility, open Call Gateway (under Downloaded / Installed apps) and switch it on. Without it, calls can't be recorded.",
                 "Android 13 or newer: if the Call Gateway switch is greyed out or says \"Restricted setting\", open the phone's Settings → Apps → Call Gateway (App info), tap the three dots ⋮ at the top right, tap Allow restricted settings and confirm with your PIN. Then go back to Accessibility and switch Call Gateway on. (The three dots only show this option after you have tried the switch once.)",
                 "Xiaomi, Oppo, Vivo, Realme, Huawei: in the phone's Settings → Apps → Call Gateway, turn on Autostart and set Battery to \"No restrictions\".",
