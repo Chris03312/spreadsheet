@@ -17,21 +17,26 @@ const pool = require('../db/pool');
     const shares = await add('zz_sim_shares', 'http://10.255.0.1:8084');
     const smsOnly = await add('zz_sim_sms', null);
     const near = await add('zz_sim_near', 'http://10.255.0.10:8084'); // starts with the same digits
-    await db.query("INSERT INTO sms_devices (user_id, url) VALUES ($1, 'http://10.255.0.1:8086'), ($2, 'http://10.255.0.10:8086')", [smsOnly.id, near.id]);
+    const { rows: devs } = await db.query("INSERT INTO sms_devices (user_id, url) VALUES ($1, 'http://10.255.0.1:8086'), ($2, 'http://10.255.0.10:8086') RETURNING id", [smsOnly.id, near.id]);
 
     const told = [];
-    require('../softphone').setEmitter((room, event) => told.push(`${room} ${event}`));
+    require('../softphone').setEmitter((room, event, payload) => told.push(`${room} ${event}${payload.devices ? ` ${payload.devices}` : ''}`));
     const app = express().use(express.json()).use(require('../routes/callgate-webhook'));
     server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
-    const post = async (token) => (await fetch(`http://127.0.0.1:${server.address().port}/webhook/${token}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'sim:changed', payload: {} }),
+    const post = async (token, event = 'sim:changed') => (await fetch(`http://127.0.0.1:${server.address().port}/webhook/${token}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event, payload: {} }),
     })).status;
 
     assert.strictEqual(await post('0'.repeat(32)), 404, 'unknown token');
     assert.deepStrictEqual(told, []);
     assert.strictEqual(await post(owner.token), 204);
     assert.deepStrictEqual(told.sort(), [owner, shares, smsOnly].map((u) => `call:user:${u.id} call:sim-changed`).sort());
-    console.log('sim changed tests passed');
+
+    // The SMS blast moved: only those sending SMS from that phone, with which of their phones it is.
+    told.length = 0;
+    assert.strictEqual(await post(owner.token, 'sms:progress'), 204);
+    assert.deepStrictEqual(told, [`call:user:${smsOnly.id} call:sms-progress ${devs[0].id}`]);
+    console.log('sim changed and sms progress tests passed');
   } finally {
     await db.query('ROLLBACK');
     db.release();

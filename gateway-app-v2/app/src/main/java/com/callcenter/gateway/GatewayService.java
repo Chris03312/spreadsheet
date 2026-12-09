@@ -130,6 +130,7 @@ public class GatewayService extends Service {
         @SuppressLint("HardwareIds")
         String deviceId = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
         webhooks = new Webhooks(this, prefs, deviceId == null ? "gateway" : deviceId);
+        blast.setOnProgress(webhooks::smsProgress);
         uploader = new Uploader(this, recordingsDir, webhooks);
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
         telephony = (TelephonyManager) getSystemService(TELEPHONY_SERVICE);

@@ -19,19 +19,25 @@ async function getCallgate(userId) {
   return { ...rows[0], password: decryptSecret(rows[0].password) };
 }
 
+// Any request to the agent's phone (calls and SMS APIs alike): Basic auth, JSON, 10 s timeout.
+// Rejects only when the phone can't be reached; the caller reads the status.
+function phoneFetch(phone, path, method = 'GET', body) {
+  return fetch(`${phone.url}/api/v1${path}`, {
+    method,
+    headers: {
+      Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
+      'Content-Type': 'application/json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+}
+
 // POST /calls starts a call ({ call: { phoneNumber } }), DELETE /calls ends the active one.
 async function callgate(phone, method, body, path = '/calls') {
   let res;
   try {
-    res = await fetch(`${phone.url}/api/v1${path}`, {
-      method,
-      headers: {
-        Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(10000),
-    });
+    res = await phoneFetch(phone, path, method, body);
   } catch (err) {
     throw new Error(`Cannot reach your phone at ${phone.url}. Is the Call Gateway app open, and is the phone on the office Wi-Fi?`);
   }
@@ -56,16 +62,9 @@ async function registerCallgateWebhooks(phone, hookToken, events = CALL_EVENTS) 
   const results = await Promise.all(events.map(async (event) => {
     let res;
     try {
-      res = await fetch(`${phone.url}/api/v1/webhooks`, {
-        method: 'POST',
-        headers: {
-          Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
-          'Content-Type': 'application/json',
-        },
-        // `agent`: shown in the Call Gateway app as who the phone is connected to.
-        body: JSON.stringify({ id: `callcenter-${event}`, event, url: `${webhookBase}/api/callgate/webhook/${hookToken}`, agent: phone.agent || '' }),
-        signal: AbortSignal.timeout(10000),
-      });
+      // `agent`: shown in the Call Gateway app as who the phone is connected to.
+      res = await phoneFetch(phone, '/webhooks', 'POST',
+        { id: `callcenter-${event}`, event, url: `${webhookBase}/api/callgate/webhook/${hookToken}`, agent: phone.agent || '' });
     } catch (err) {
       return { event, ok: false, error: `Cannot reach your phone at ${phone.url}.` };
     }
@@ -78,10 +77,6 @@ async function registerCallgateWebhooks(phone, hookToken, events = CALL_EVENTS) 
   if (failed.length === results.length) throw new Error(failed[0].error || 'The phone refused the call webhooks.');
   return results;
 }
-
-// Backwards-compatible single-event registration (used only by older callers).
-const registerCallgateWebhook = (phone, hookToken, event = 'call:ended') =>
-  registerCallgateWebhooks(phone, hookToken, [event]);
 
 // Reachable + login accepted: listing webhooks needs auth and changes nothing on the phone.
 // Our Call Gateway app also reports whether it can record (GET /status); the
@@ -122,4 +117,4 @@ function cleanPhoneUrl(raw, defaultPort) {
   }
 }
 
-module.exports = { cleanPhoneUrl, getCallgate, callgate, checkCallgate, callSim, registerCallgateWebhook, registerCallgateWebhooks, CALL_EVENTS };
+module.exports = { cleanPhoneUrl, getCallgate, callgate, phoneFetch, checkCallgate, callSim, registerCallgateWebhooks };

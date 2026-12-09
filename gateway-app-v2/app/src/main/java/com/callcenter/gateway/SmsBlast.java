@@ -37,6 +37,7 @@ final class SmsBlast {
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile Listener listener;
+    private volatile Runnable onProgress; // the service tells the PC (Webhooks.smsProgress)
 
     // Written on the main thread; read anywhere.
     private volatile boolean running;
@@ -87,6 +88,7 @@ final class SmsBlast {
     }
 
     void setListener(Listener l) { listener = l; }
+    void setOnProgress(Runnable r) { onProgress = r; }
     boolean isRunning() { return running; }
 
     /**
@@ -200,6 +202,8 @@ final class SmsBlast {
     private void changed() {
         Listener l = listener;
         if (l != null) main.post(l::changed);
+        Runnable p = onProgress;
+        if (p != null) p.run();
     }
 
     /**

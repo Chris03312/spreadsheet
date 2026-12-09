@@ -125,6 +125,29 @@ final class Webhooks {
         }
     }
 
+    // A progress post waits in `sender`: later changes ride on it (the PC reads the counts itself).
+    private final java.util.concurrent.atomic.AtomicBoolean progressQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Tells the PC server the SMS blast moved (a text handed to the SIM, sent or failed), so the
+     * softphone shows it at once. Sent once, through the call events' link like sim:changed.
+     */
+    void smsProgress() {
+        if (!progressQueued.compareAndSet(false, true)) return;
+        JSONObject hook = null;
+        JSONArray hooks = list();
+        for (int i = 0; i < hooks.length() && hook == null; i++) {
+            JSONObject w = hooks.optJSONObject(i);
+            if (w != null && "call:ended".equals(w.optString("event"))) hook = w;
+        }
+        if (hook == null) { progressQueued.set(false); return; }
+        final JSONObject w = hook;
+        sender.execute(() -> {
+            progressQueued.set(false); // cleared before posting: a change from now on posts again
+            postOnce(w, "sms:progress", null, null);
+        });
+    }
+
     /** Sends one event, retrying a few times: a lost "call ended" leaves the softphone stuck in a call. */
     private void post(JSONObject hook, String event, String phoneNumber, String reason) {
         long[] retryDelays = { 1000, 3000, 8000 };
@@ -171,7 +194,7 @@ final class Webhooks {
                 out.write(bytes);
             }
             int code = conn.getResponseCode();
-            GatewayLog.add("Sent " + event + " to server (HTTP " + code + ")");
+            if (!"sms:progress".equals(event)) GatewayLog.add("Sent " + event + " to server (HTTP " + code + ")");
             return code >= 500 ? "HTTP " + code : null;
         } catch (Exception e) {
             return e.getMessage();

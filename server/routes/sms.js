@@ -9,7 +9,7 @@
 //   GET /today                      the agent's totals today, all phones (no phone call)
 //   GET /templates                  templates of the campaigns in the user's scope
 //   POST/PUT/DELETE /templates[/id] admins, any campaign
-//   GET /status                     the phone's SIMs and blast progress
+//   GET /status                     the phone's SIMs, blast progress and the gate (as /gate)
 //   POST /blast {numbers, message, delaySec, spreadsheetId, sheetId}  one message to many numbers (DNC numbers skipped; 10 per user per hour)
 //   GET /blast, DELETE /blast       progress, stop
 //   GET /gate                       may the sending SIM send now? (its series, today's request)
@@ -22,7 +22,7 @@ const pool = require('../db/pool');
 const { TODAY, dayStart } = require('../lib/timezone');
 const { getSwitches, smsOn } = require('../lib/switches');
 const { requireRole } = require('../middleware/auth');
-const { cleanPhoneUrl } = require('../lib/callgate');
+const { cleanPhoneUrl, phoneFetch } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
 const { normalizePhone } = require('../lib/phone');
 
@@ -72,15 +72,7 @@ async function myPhone(req) {
 async function phoneApi(phone, method, path, body) {
   let res;
   try {
-    res = await fetch(`${phone.url}/api/v1${path}`, {
-      method,
-      headers: {
-        Authorization: 'Basic ' + Buffer.from(`${phone.user || ''}:${phone.password || ''}`).toString('base64'),
-        'Content-Type': 'application/json',
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(10000),
-    });
+    res = await phoneFetch(phone, path, method, body);
   } catch (err) {
     throw Object.assign(new Error(`Cannot reach the phone's SMS gateway at ${phone.url}. Is SMS gateway switched on in the Call Gateway app, and is the phone on the office Wi-Fi?`), { status: 502 });
   }
@@ -132,10 +124,9 @@ async function gateFor(userId, number, noSim = false) {
   const n = number ? normalizePhone(number) : null;
   if (!n && noSim) return { ok: false, number: null, kind: null, request: null, message: "The phone has no SIM card (or can't read it). Put a SIM in the phone, then try again." };
   if (!n) return { ok: false, number: null, kind: null, request: null, message: "Can't tell which SIM sends. Pick the sending SIM in the Call Gateway app's SMS Settings, or save just that SIM's number in ⚙ → SMS setup." };
-  const kind = await seriesOf(n);
-  const { rows } = await pool.query(
+  const [kind, { rows }] = await Promise.all([seriesOf(n), pool.query(
     `SELECT id, status, reason, created_at, decided_at FROM sms_requests
-     WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = ${TODAY} ORDER BY id DESC LIMIT 1`, [userId, n]);
+     WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = ${TODAY} ORDER BY id DESC LIMIT 1`, [userId, n])]);
   const request = rows[0] || null;
   const series = n.slice(0, 4);
   if (kind === 'good') return { ok: true, number: n, kind, request: null, message: '' };
@@ -244,7 +235,13 @@ router.get('/today', async (req, res) => {
   }
 });
 
-router.get('/status', withPhone(async (phone, req) => withToday(req.user.id, await phoneApi(phone, 'GET', '/status'))));
+// Also says whether the sending SIM may send (as /gate), from the same answer of the phone.
+router.get('/status', withPhone(async (phone, req) => {
+  const status = await phoneApi(phone, 'GET', '/status');
+  const sims = (status && status.sims) || [];
+  const [today, gate] = await Promise.all([todayTotals(req.user.id), gateFor(req.user.id, sendingNumber(phone, sims), !sims.length)]);
+  return { ...(status || {}), today, gate };
+}));
 
 // ---- Blast ----
 
@@ -264,12 +261,15 @@ router.post('/blast', withPhone(async (phone, req) => {
   if (numbers.length > MAX_NUMBERS) throw Object.assign(new Error(`At most ${MAX_NUMBERS} numbers per blast.`), { status: 400 });
   const wait = limited('blast', req.user.id);
   if (wait) throw tooMany('blast', wait);
-  const { rows } = await pool.query('SELECT phone FROM do_not_call WHERE phone = ANY($1)', [numbers]);
+  const [{ rows }, sims] = await Promise.all([
+    pool.query('SELECT phone FROM do_not_call WHERE phone = ANY($1)', [numbers]),
+    phoneSims(phone),
+  ]);
   const dnc = new Set(rows.map((r) => r.phone));
   const sendTo = numbers.filter((n) => !dnc.has(n));
   if (!sendTo.length) throw Object.assign(new Error('Every number is on the do-not-call list.'), { status: 400 });
-  const from = await sendingNumber(phone);
-  const gate = await gateFor(req.user.id, from, phone.noSim);
+  const from = sendingNumber(phone, sims);
+  const gate = await gateFor(req.user.id, from, !!sims && !sims.length);
   if (!gate.ok) throw Object.assign(new Error(gate.message), { status: 403 });
   const progress = await phoneApi(phone, 'POST', '/messages', { phoneNumbers: sendTo, message, delaySec });
   console.log(`SMS blast by ${req.user.username}: ${sendTo.length} numbers (${dnc.size} do-not-call, ${invalid} invalid or repeated skipped)`);
@@ -289,20 +289,24 @@ router.post('/blast', withPhone(async (phone, req) => {
 
 // The number the blast goes out from: the agent's saved number for the SIM the phone sends
 // from, else the number the phone reads, else the saved SIM 1 number, else SIM 2. null if none.
-async function sendingNumber(phone) {
-  const { sim1, sim2 } = phone;
-  let sim = null;
-  try {
-    const status = await phoneApi(phone, 'GET', '/status');
-    const sims = (status && status.sims) || [];
-    phone.noSim = sims.length === 0; // read by gateFor's message
-    sim = sims.find((s) => s.sending) || (sims.length === 1 ? sims[0] : null);
-  } catch { /* the blast itself reports an unreachable phone */ }
-  const typed = sim && sim.slot === 2 ? sim2 : sim && sim.slot === 1 ? sim1 : null;
-  return typed || (sim && sim.number) || sim1 || sim2 || null;
+// sims: the phone's SIM list (null when it couldn't be asked).
+function sendingNumber(phone, sims) {
+  const list = sims || [];
+  const sim = list.find((s) => s.sending) || (list.length === 1 ? list[0] : null);
+  const typed = sim && sim.slot === 2 ? phone.sim2 : sim && sim.slot === 1 ? phone.sim1 : null;
+  return typed || (sim && sim.number) || phone.sim1 || phone.sim2 || null;
 }
 
-router.get('/gate', withPhone(async (phone, req) => gateFor(req.user.id, await sendingNumber(phone), phone.noSim)));
+// The phone's SIMs, null when it can't be reached (the blast itself then reports that).
+const phoneSims = (phone) => phoneApi(phone, 'GET', '/status').then((s) => (s && s.sims) || [], () => null);
+
+// The sending SIM's gate. noSim only when the phone answered with no SIM at all.
+async function gateNow(userId, phone) {
+  const sims = await phoneSims(phone);
+  return gateFor(userId, sendingNumber(phone, sims), !!sims && !sims.length);
+}
+
+router.get('/gate', withPhone((phone, req) => gateNow(req.user.id, phone)));
 
 // ---- Requests to send from a bad-series SIM (approved for that SIM until midnight) ----
 
@@ -464,7 +468,8 @@ async function logProgress(userId, deviceId, p, stopped = false) {
   if (!p || !p.total) return p;
   await pool.query(
     `UPDATE sms_logs SET sent = $2, failed = $3, stopped = stopped OR $4
-     WHERE id = (SELECT id FROM sms_logs WHERE user_id = $1 AND device_id = $6 ORDER BY id DESC LIMIT 1) AND total = $5`,
+     WHERE id = (SELECT id FROM sms_logs WHERE user_id = $1 AND device_id = $6 ORDER BY id DESC LIMIT 1) AND total = $5
+       AND (sent, failed, stopped) IS DISTINCT FROM ($2, $3, stopped OR $4)`, // read on every phone event: write only on change
     [userId, p.sent || 0, p.failed || 0, stopped, p.total, deviceId]
   );
   return p;

@@ -1,11 +1,11 @@
 // Call events posted by agents' CallGate phones (registered on save and before
 // every dial). No login: the phone proves which agent it belongs to with the
 // secret token in the URL.
-// Body: { deviceId, event: 'call:ringing'|'call:started'|'call:ended'|'sim:changed', id,
+// Body: { deviceId, event: 'call:ringing'|'call:started'|'call:ended'|'sim:changed'|'sms:progress', id,
 //         payload: { phoneNumber }, webhookId }
 const express = require('express');
 const pool = require('../db/pool');
-const { callgateEvent, simChanged } = require('../softphone');
+const { callgateEvent, simChanged, smsProgress } = require('../softphone');
 const { storeRecording } = require('../lib/recordings');
 
 const router = express.Router();
@@ -20,6 +20,7 @@ router.post('/webhook/:token', async (req, res) => {
     const event = req.body && req.body.event;
     if (EVENTS.has(event)) callgateEvent(rows[0].id, event, (req.body && req.body.payload) || {});
     if (event === 'sim:changed') await simChanged(rows[0].id);
+    if (event === 'sms:progress') await smsProgress(rows[0].id);
     res.status(204).end();
   } catch (err) {
     console.error('CallGate webhook error:', err);

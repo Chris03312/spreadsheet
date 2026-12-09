@@ -140,22 +140,17 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
     api('/me').then((me) => {
       setSetUp(!!me.url);
       if (!me.url) return;
-      api('/gate').then(setGate).catch(() => {});
       api('/status').then(track).then((s) => {
         showSim(s);
+        setGate(s.gate);
         if (s.blast && s.blast.total) setProgress(s.blast);
       }).catch((err) => setMsg({ ok: false, text: err.message }));
     }).catch(() => setSetUp(false));
     api('/templates').then((d) => setTemplates({ ...d, loaded: true })).catch(() => {});
   }, [api, track, showSim]);
 
-  // While a request waits for an admin, check every 10 seconds.
+  // A request waiting for an admin: the /status check below picks up the decision.
   const waiting = !!(gate && gate.request && gate.request.status === 'pending');
-  useEffect(() => {
-    if (!waiting) return undefined;
-    const t = setInterval(() => { api('/gate').then(setGate).catch(() => {}); }, 10000);
-    return () => clearInterval(t);
-  }, [waiting, api]);
 
 
   const running = !!(progress && progress.running); // declared before the effects below use it
@@ -168,28 +163,46 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
     return () => clearInterval(t);
   }, [running, setUp, api]);
 
+  // The phone (app 2.3+) says its blast moved: { devices } are the agent's SMS phones that are that phone.
+  const isMine = useCallback((d) => !deviceId || !d || !d.devices || d.devices.includes(deviceId), [deviceId]);
+
   // Not sending here: pick up a SIM changed on the phone, and a blast started on it from another tab.
-  // Only while this tab is visible.
+  // Polled only while this tab is visible.
   useEffect(() => {
     if (running || !setUp) return undefined;
     const ask = () => {
-      api('/status').then(track).then((s) => { showSim(s); if (s.blast && s.blast.running) setProgress(s.blast); }).catch((err) => setOffline(err.message));
-      if (!waiting) api('/gate').then(setGate).catch(() => {}); // a SIM put in, a series added by an admin
+      // Its gate too: a SIM put in, a series added by an admin.
+      api('/status').then(track).then((s) => { showSim(s); setGate(s.gate); if (s.blast && s.blast.running) setProgress(s.blast); }).catch((err) => setOffline(err.message));
     };
     const t = setInterval(() => { if (document.visibilityState === 'visible') ask(); }, SIM_POLL_MS);
-    if (socket) socket.on('call:sim-changed', ask);
-    return () => { clearInterval(t); if (socket) socket.off('call:sim-changed', ask); };
-  }, [running, setUp, api, track, showSim, waiting, socket]);
+    const onBlast = (d) => { if (isMine(d)) ask(); };
+    if (socket) { socket.on('call:sim-changed', ask); socket.on('call:sms-progress', onBlast); }
+    return () => { clearInterval(t); if (socket) { socket.off('call:sim-changed', ask); socket.off('call:sms-progress', onBlast); } };
+  }, [running, setUp, api, track, showSim, socket, isMine]);
 
-  // While a blast runs, and until the SIM has reported its last numbers, follow it
-  // (each poll also saves the counts for the reports).
+  // While a blast runs, and until the SIM has reported its last numbers, follow it (each read
+  // also saves the counts for the reports): at once when the phone says it moved, else every 3 s
+  // (apps before 2.3, a lost event). The server writes only when the counts change.
   const settling = awaitingSim(progress);
   useEffect(() => {
     if (!running && !settling) return undefined;
-    const t = setInterval(() => { api('/blast').then(track).then(setProgress).catch(() => {}); }, 3000);
+    let asking = false; // one read at a time: replies can't arrive out of order
+    let again = false; // the phone moved during a read: read once more after it
+    let live = true;
+    const read = () => {
+      if (asking) { again = true; return; }
+      asking = true;
+      api('/blast').then(track).then(setProgress).catch(() => {}).finally(() => {
+        asking = false;
+        if (again && live) { again = false; read(); }
+      });
+    };
+    const onBlast = (d) => { if (isMine(d)) read(); };
+    const t = setInterval(read, 3000);
     const end = running ? null : setTimeout(() => clearInterval(t), SIM_WAIT_MS);
-    return () => { clearInterval(t); clearTimeout(end); };
-  }, [running, settling, api, track]);
+    if (socket) socket.on('call:sms-progress', onBlast);
+    return () => { live = false; clearInterval(t); clearTimeout(end); if (socket) socket.off('call:sms-progress', onBlast); };
+  }, [running, settling, api, track, socket, isMine]);
 
   const logLines = [
     ...((progress && progress.log) || []).map((l) => `${stamp(l.at)}: Sending ${l.to} ... ${l.status === 'sending' ? '' : l.status}`),

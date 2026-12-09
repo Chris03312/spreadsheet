@@ -132,6 +132,7 @@ async function main() {
     r = await call(agent, 'GET', '/gate');
     assert.strictEqual(r.body.ok, true);
     assert.strictEqual(r.body.kind, 'good');
+    assert.deepStrictEqual((await call(agent, 'GET', '/status')).body.gate, r.body, '/status carries the same gate');
 
     // ---- Blast ----
     assert.strictEqual((await call(agent, 'POST', '/blast', { numbers: ['09171234567'], message: '  ' })).status, 400);

@@ -58,8 +58,8 @@ function getActiveCalls() {
  * @param {object} meta – { spreadsheetId, sheetId, rowIndex, userId }
  */
 async function originateCall(phoneNumber, meta) {
-  if (!callsOn(await getSwitches())) throw new Error('Calling is turned off by an admin.');
-  const phone = await getCallgate(meta.userId);
+  const [switches, phone] = await Promise.all([getSwitches(), getCallgate(meta.userId)]);
+  if (!callsOn(switches)) throw new Error('Calling is turned off by an admin.');
   if (!phone) throw new Error('Set up your phone first: click ⚙ in the softphone.');
   return callgateDial(phone, phoneNumber, meta);
 }
@@ -75,17 +75,16 @@ async function callgateDial(phone, phoneNumber, meta) {
   }
 
   // The list holds 09XXXXXXXXX: a blocked number stays blocked however it is typed.
-  const blocked = await pool.query('SELECT 1 FROM do_not_call WHERE phone = $1', [normalizePhone(number) || number]);
-  if (blocked.rows.length) throw new Error('This number is on the do-not-call list.');
-
-  // Register/replace the three call webhooks before dialing. The server address
-  // may have changed since the agent saved their phone, so this runs per call.
-  const webhooks = await registerCallgateWebhooks(phone, phone.hookToken)
-    .then(() => true)
-    .catch((err) => {
+  // Register/replace the three call webhooks at the same time: the server address may
+  // have changed since the agent saved their phone, so this runs per call.
+  const [blocked, webhooks] = await Promise.all([
+    pool.query('SELECT 1 FROM do_not_call WHERE phone = $1', [normalizePhone(number) || number]),
+    registerCallgateWebhooks(phone, phone.hookToken).then(() => true, (err) => {
       console.warn(`[CallGate] user ${userId}: call webhooks not registered: ${err.message}`);
       return false;
-    });
+    }),
+  ]);
+  if (blocked.rows.length) throw new Error('This number is on the do-not-call list.');
 
   const now = new Date();
   // Register state before POST so a fast call:ringing webhook cannot be
@@ -225,11 +224,6 @@ function callgateEvent(userId, event, payload = {}) {
   }
 }
 
-// Backwards-compatible helper used by the webhook route.
-function endCallgateCall(userId) {
-  if (userId && activeByUser.has(userId)) finishCallgate(userId, { hangupCause: 'normal' });
-}
-
 // True while the agent's phone is on a call.
 function isUserBusy(userId) {
   return !!(userId && activeByUser.has(userId));
@@ -250,6 +244,16 @@ async function simChanged(userId) {
   rows.forEach((r) => emitCall(r.id, 'call:sim-changed', {}));
 }
 
+// The SMS blast on this agent's phone moved: each agent sending from it reads its progress at once.
+// devices: their SMS phones that are this phone (a tab follows only its own).
+async function smsProgress(userId) {
+  const { rows } = await pool.query(
+    `SELECT d.user_id, array_agg(d.id) AS devices FROM sms_devices d, users u
+     WHERE u.id = $1 AND substring(d.url from '^https?://([^:/]+)') = substring(u.callgate_url from '^https?://([^:/]+)')
+     GROUP BY d.user_id`, [userId]);
+  rows.forEach((r) => emitCall(r.user_id, 'call:sms-progress', { devices: r.devices }));
+}
+
 function setEmitter(fn) {
   emitter = fn;
 }
@@ -258,11 +262,11 @@ module.exports = {
   attachSocketServer,
   setEmitter,
   simChanged,
+  smsProgress,
   callRoom,
   originateCall,
   hangupCall,
   isUserBusy,
-  endCallgateCall,
   callgateEvent,
   getActiveCalls,
   // Admin turned calling off: end every call in progress.

@@ -69,11 +69,11 @@ srv.listen(18084, async () => {
 
   // Hung up on the phone (either side): its call:ended webhook ends the softphone call.
   await softphone.originateCall('09171234567', { userId: 1 });
-  softphone.endCallgateCall(2);
+  softphone.callgateEvent(2, 'call:ended');
   assert.ok(softphone.isUserBusy(1), "another agent's hang-up doesn't end this call");
-  softphone.endCallgateCall(1);
+  softphone.callgateEvent(1, 'call:ended');
   assert.ok(!softphone.isUserBusy(1), 'call:ended webhook ended the call');
-  softphone.endCallgateCall(1); // a late webhook after End Call is harmless
+  softphone.callgateEvent(1, 'call:ended'); // a late webhook after End Call is harmless
 
   // A lost "call ended" leaves a stale call on the server; the phone is idle,
   // so the next dial clears it and goes out instead of "already on a call".

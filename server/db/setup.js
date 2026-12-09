@@ -404,6 +404,8 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_sms_logs_campaign_created ON sms_logs(campaign_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_sms_logs_device ON sms_logs(user_id, device_id, id DESC);
   CREATE INDEX IF NOT EXISTS idx_sms_requests_user ON sms_requests(user_id, day, id DESC);
+  -- Every call event and recording the phones post looks the agent up by this token.
+  CREATE INDEX IF NOT EXISTS idx_users_callgate_hook_token ON users(callgate_hook_token);
 
   -- Call recordings uploaded by the agents' gateway phones (gateway-app/).
   -- Each is linked to its call log (call_logs.recording_url) by agent, number
