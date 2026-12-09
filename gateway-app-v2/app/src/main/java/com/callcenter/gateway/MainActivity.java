@@ -440,6 +440,11 @@ public class MainActivity extends Activity {
         TextView tip = text("On Xiaomi, Oppo, Vivo, Realme and Huawei phones also turn on Autostart and set Battery to \"No restrictions\" for Call Gateway in the phone's Settings → Apps.", 12, MUTED);
         tip.setPadding(0, dp(8), 0, 0);
         check.addView(tip);
+        if (Build.VERSION.SDK_INT >= 33 && !accessibilityEnabled(this)) { // APK installs get "Restricted setting"
+            TextView restricted = text("Accessibility switch greyed out (\"Restricted setting\")? Open Settings → Apps → Call Gateway, tap the three dots ⋮ at the top right → Allow restricted settings, then switch it on again.", 12, MUTED);
+            restricted.setPadding(0, dp(8), 0, 0);
+            check.addView(restricted);
+        }
 
         // Login for the softphone
         LinearLayout login = card(page);
@@ -776,6 +781,7 @@ public class MainActivity extends Activity {
                 "The office Wi-Fi doesn't need internet. If the phone says \"This network has no internet access\", choose Stay connected (and \"Don't ask again\"). Calls use the SIM, not the internet.",
                 "Open Settings in this app and tap every button in the Setup checklist until every item shows a green dot.",
                 "Android 10 or newer: in Accessibility, open Call Gateway (under Downloaded / Installed apps) and switch it on. Without it, calls can't be recorded.",
+                "Android 13 or newer: if the Call Gateway switch is greyed out or says \"Restricted setting\", open the phone's Settings → Apps → Call Gateway (App info), tap the three dots ⋮ at the top right, tap Allow restricted settings and confirm with your PIN. Then go back to Accessibility and switch Call Gateway on. (The three dots only show this option after you have tried the switch once.)",
                 "Xiaomi, Oppo, Vivo, Realme, Huawei: in the phone's Settings → Apps → Call Gateway, turn on Autostart and set Battery to \"No restrictions\".",
                 "Ask your admin to reserve this phone's IP address on the router so it never changes.",
                 "Dual SIM: in Call Settings → SIM for calls, pick the SIM to call from (needed if the phone asks which SIM to use for each call).",
@@ -810,6 +816,7 @@ public class MainActivity extends Activity {
                 "\"Cannot reach your phone\" on the PC: check that this app is open and the phone is on the office Wi-Fi, and that the address matches.",
                 "\"Wrong username or password\": copy them again from this app's Home screen.",
                 "Recording is quiet: keep \"Put calls on speaker\" on and the phone close to you; try another Audio source in Call Settings.",
+                "Can't switch on Accessibility (\"Restricted setting\"): App info → three dots ⋮ → Allow restricted settings, then try the switch again. See step 1.",
                 "Calls stop working after a while: the phone closed the app to save battery. Redo the Keep running and Autostart steps.",
                 "SMS failed: check the SIM has load and signal, and that SMS is allowed in Call Settings.",
                 "Moving the phone to another agent's softphone: tap Reset connection on Home. It disconnects the old softphone and makes new passwords; enter the new details in the new softphone.",

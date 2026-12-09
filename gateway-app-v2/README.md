@@ -28,6 +28,11 @@ PC server  <-- recording (.m4a) after the call --> ▶ Play in the row's Call Hi
    - **Turn on recording (Accessibility → Call Gateway)** (Android 10+ only). Find *Call Gateway*
      under Accessibility / Downloaded apps and switch it on. Without it, Android 10+ blocks
      recording during calls.
+     **Android 13+:** if the switch is greyed out or says *Restricted setting* (Android does this
+     for apps installed from an APK), open **Settings → Apps → Call Gateway** (App info), tap the
+     **three dots ⋮** at the top right → **Allow restricted settings**, confirm with the PIN, then
+     go back to Accessibility and switch it on. The ⋮ option appears only after the switch was
+     tried once.
    - **Keep running (turn off battery saving)**.
    Every checklist line should show ✅. On Xiaomi, Oppo, Vivo and Huawei phones also allow
    **Autostart** for the app in the phone's settings.
