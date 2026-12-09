@@ -16,8 +16,10 @@ final class Prefs {
     Prefs(Context context) {
         sp = context.getSharedPreferences("gateway", Context.MODE_PRIVATE);
         if (!sp.contains("password")) {
-            // First run: a random API password the agent copies into the softphone.
-            sp.edit().putString("username", "admin").putString("password", randomPassword()).apply();
+            // First run: a random API password the agent copies into the softphone; both gateways off until switched on.
+            sp.edit().putString("username", "admin").putString("password", randomPassword()).putBoolean("enabled", false).apply();
+        } else if (!sp.contains("enabled")) {
+            sp.edit().putBoolean("enabled", true).apply(); // installed before 2.5 and never switched: it was on, keep it on
         }
     }
 
@@ -51,8 +53,8 @@ final class Prefs {
     int smsSubId() { return sp.getInt("sms_sub_id", -1); }
     void setSmsSubId(int id) { sp.edit().putInt("sms_sub_id", id).apply(); }
 
-    /** Off = the gateway stays stopped (also after a reboot) until turned back on. */
-    boolean enabled() { return sp.getBoolean("enabled", true); }
+    /** The Call Gateway switch. Off = no calls through this phone (also after a reboot) until turned back on. */
+    boolean enabled() { return sp.getBoolean("enabled", false); }
     void setEnabled(boolean on) { sp.edit().putBoolean("enabled", on).apply(); }
 
     void setSpeaker(boolean on) { sp.edit().putBoolean("speaker", on).apply(); }

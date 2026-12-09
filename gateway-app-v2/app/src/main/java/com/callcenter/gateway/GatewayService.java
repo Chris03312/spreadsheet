@@ -109,7 +109,8 @@ public class GatewayService extends Service {
     };
 
     static void start(Context context) {
-        if (!new Prefs(context).enabled()) return; // turned off on the Home screen
+        Prefs p = new Prefs(context);
+        if (!p.enabled() && !p.smsEnabled()) return; // both switched off on the Home screen
         Intent intent = new Intent(context, GatewayService.class);
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent);
         else context.startService(intent);
@@ -144,15 +145,14 @@ public class GatewayService extends Service {
             wifiLock.acquire();
         }
 
-        listenToCalls();
-        startServer();
+        applyCallSwitch();
         restartSmsServer();
         main.post(retryUploads);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        listenToCalls(); // permissions may have been granted since
+        if (prefs != null && prefs.enabled()) listenToCalls(); // permissions may have been granted since
         return START_STICKY;
     }
 
@@ -177,7 +177,25 @@ public class GatewayService extends Service {
     /** Restarts the HTTP API (after the login or port changes). */
     void restartServer() {
         if (server != null) server.stop();
-        startServer();
+        server = null;
+        if (prefs.enabled()) startServer();
+    }
+
+    /**
+     * Starts or stops the call side to match the Call Gateway switch: the call API and
+     * following calls (so nothing is recorded with it off). SMS runs on its own switch.
+     */
+    void applyCallSwitch() {
+        if (prefs.enabled()) {
+            listenToCalls();
+            if (server == null) startServer();
+            return;
+        }
+        if (telephony != null) telephony.listen(phoneListener, PhoneStateListener.LISTEN_NONE);
+        if (server != null) server.stop();
+        server = null;
+        serverError = null;
+        updateNotification();
     }
 
     /** Starts, restarts or stops the SMS API to match the SMS page (switch, login, port). */
@@ -222,6 +240,7 @@ public class GatewayService extends Service {
     }
 
     String status() {
+        if (!prefs.enabled()) return "Call Gateway off · SMS Gateway on";
         if (serverError != null) return "Not running: " + serverError;
         return "Running at " + address()
                 + (!isLinked() ? "\nNot linked to the PC server yet"

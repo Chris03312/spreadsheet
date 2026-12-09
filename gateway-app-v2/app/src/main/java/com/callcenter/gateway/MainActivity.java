@@ -47,7 +47,7 @@ import java.util.TimeZone;
 
 /**
  * The app's screens: Home (status + menu), Recordings (calls recorded on this
- * phone), Settings (login, recording, setup checklist), SMS (SMS gateway login
+ * phone), Settings (login, recording, call setup checklist), SMS (SMS Gateway login, SMS setup checklist
  * and SIMs; blasts come from the softphone), How to use, and Activity.
  */
 public class MainActivity extends Activity {
@@ -178,7 +178,8 @@ public class MainActivity extends Activity {
 
     private void buildHome(LinearLayout page) {
         GatewayService service = GatewayService.running;
-        int problems = setupProblems().size();
+        int problems = callProblems().size();
+        int smsProblems = smsProblems().size();
 
         // Status card
         int color;
@@ -238,7 +239,7 @@ public class MainActivity extends Activity {
         // On / off. Not during a call: stopping then would lose the recording.
         boolean inCall = service != null && service.isInCall();
         Switch toggle = new Switch(this);
-        toggle.setText(inCall ? "Gateway on (switch off after the call)" : on ? "Gateway on" : "Gateway off");
+        toggle.setText(inCall ? "Call Gateway on (switch off after the call)" : on ? "Call Gateway on" : "Call Gateway off");
         toggle.setTextSize(16);
         toggle.setTextColor(TEXT);
         toggle.setChecked(on);
@@ -246,18 +247,23 @@ public class MainActivity extends Activity {
         toggle.setPadding(0, dp(14), 0, dp(4));
         toggle.setOnCheckedChangeListener((v, checked) -> {
             prefs.setEnabled(checked);
-            if (checked) {
-                GatewayService.start(this);
-                GatewayLog.add("Gateway turned on");
-            } else {
-                stopService(new Intent(this, GatewayService.class));
-                GatewayLog.add("Gateway turned off");
-            }
+            GatewayLog.add(checked ? "Call Gateway turned on" : "Call Gateway turned off");
+            GatewayService s = GatewayService.running;
+            if (!checked && !prefs.smsEnabled()) stopService(new Intent(this, GatewayService.class));
+            else if (s == null) GatewayService.start(this);
+            else s.applyCallSwitch();
+            if (checked) requestCall(); // only the call permissions; asks nothing when they're allowed
             show(Screen.HOME);
             page.postDelayed(() -> { if (screen == Screen.HOME) show(Screen.HOME); }, 800);
         });
         status.addView(toggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         smsSwitch(status, Screen.HOME); // calls and SMS switched on and off from Home
+
+        // Setup: what each gateway still needs, each opening its own checklist.
+        LinearLayout setup = card(page);
+        setup.addView(sectionLabel("Setup"));
+        checkRow(setup, problems == 0 ? "Call Gateway: set up" : "Call Gateway: " + problems + " to set up", problems == 0, "Set up", v -> show(Screen.SETTINGS));
+        checkRow(setup, smsProblems == 0 ? "SMS Gateway: set up" : "SMS Gateway: " + smsProblems + " to set up", smsProblems == 0, "Set up", v -> show(Screen.SMS));
 
         // What to type into the softphone
         LinearLayout login = card(page);
@@ -309,8 +315,8 @@ public class MainActivity extends Activity {
         tile(grid1, R.drawable.ic_tile_call, "Call Settings", problems > 0 ? problems + " to fix" : "Login, recording, permissions", problems > 0 ? AMBER : 0, () -> show(Screen.SETTINGS));
         boolean smsOn = prefs.smsEnabled();
         boolean blasting = service != null && service.blast().isRunning();
-        tile(grid1, R.drawable.ic_tile_sms, "SMS Settings", blasting ? service.blast().progress() : smsOn ? "On · login and SIMs" : "Off · login and SIMs",
-                smsOn || blasting ? GREEN : 0, () -> show(Screen.SMS));
+        tile(grid1, R.drawable.ic_tile_sms, "SMS Settings", blasting ? service.blast().progress() : smsProblems > 0 ? smsProblems + " to fix" : smsOn ? "On · login and SIMs" : "Off · login and SIMs",
+                blasting || (smsOn && smsProblems == 0) ? GREEN : smsProblems > 0 ? AMBER : 0, () -> show(Screen.SMS));
         LinearLayout grid2 = gridRow(page);
         tile(grid2, R.drawable.ic_tile_recordings, "Recordings", recSub, 0, () -> show(Screen.RECORDINGS));
         tile(grid2, R.drawable.ic_tile_guide, "How to use", "Setup and daily use", 0, () -> show(Screen.GUIDE));
@@ -421,14 +427,13 @@ public class MainActivity extends Activity {
 
         // Setup checklist
         LinearLayout check = card(page);
-        check.addView(sectionLabel("Setup checklist"));
-        checkRow(check, "Phone: dial and follow calls", granted(Manifest.permission.CALL_PHONE) && granted(Manifest.permission.READ_PHONE_STATE), "Allow", v -> requestAll());
+        check.addView(sectionLabel("Call Gateway setup"));
+        checkRow(check, "Phone: dial and follow calls", granted(Manifest.permission.CALL_PHONE) && granted(Manifest.permission.READ_PHONE_STATE), "Allow", v -> requestCall());
         if (Build.VERSION.SDK_INT >= 28) {
-            checkRow(check, "End calls from the PC", granted(Manifest.permission.ANSWER_PHONE_CALLS), "Allow", v -> requestAll());
+            checkRow(check, "End calls from the PC", granted(Manifest.permission.ANSWER_PHONE_CALLS), "Allow", v -> requestCall());
         }
-        checkRow(check, "Call log: caller's number on incoming calls", granted(Manifest.permission.READ_CALL_LOG), "Allow", v -> requestAll());
-        checkRow(check, "Microphone: recording", granted(Manifest.permission.RECORD_AUDIO), "Allow", v -> requestAll());
-        checkRow(check, "SMS: send texts", granted(Manifest.permission.SEND_SMS), "Allow", v -> requestAll());
+        checkRow(check, "Call log: caller's number on incoming calls", granted(Manifest.permission.READ_CALL_LOG), "Allow", v -> requestCall());
+        checkRow(check, "Microphone: recording", granted(Manifest.permission.RECORD_AUDIO), "Allow", v -> requestCall());
         if (Build.VERSION.SDK_INT >= 29) {
             checkRow(check, "Accessibility: record during calls", accessibilityEnabled(this), "Open",
                     v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -545,16 +550,27 @@ public class MainActivity extends Activity {
         parent.addView(row);
     }
 
-    /** What still blocks calls or recording (shown on Home). */
-    private List<String> setupProblems() {
+    /** What still blocks calls or recording (Home's Setup card, Call Settings). */
+    private List<String> callProblems() {
         List<String> p = new ArrayList<>();
         if (!granted(Manifest.permission.CALL_PHONE) || !granted(Manifest.permission.READ_PHONE_STATE)) p.add("phone");
         if (Build.VERSION.SDK_INT >= 28 && !granted(Manifest.permission.ANSWER_PHONE_CALLS)) p.add("end calls");
         if (!granted(Manifest.permission.RECORD_AUDIO)) p.add("microphone");
-        if (prefs.smsEnabled() && !granted(Manifest.permission.SEND_SMS)) p.add("sms");
         if (Build.VERSION.SDK_INT >= 29 && !accessibilityEnabled(this)) p.add("accessibility");
-        if (Build.VERSION.SDK_INT >= 23 && !((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())) p.add("battery");
+        if (!keepsRunning()) p.add("battery");
         return p;
+    }
+
+    /** What still blocks sending texts (Home's Setup card, SMS Settings). Reading the SIMs is optional. */
+    private List<String> smsProblems() {
+        List<String> p = new ArrayList<>();
+        if (!granted(Manifest.permission.SEND_SMS)) p.add("sms");
+        if (!keepsRunning()) p.add("battery");
+        return p;
+    }
+
+    private boolean keepsRunning() {
+        return Build.VERSION.SDK_INT < 23 || ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());
     }
 
     private void saveLogin(EditText username, EditText password, EditText portField) {
@@ -577,18 +593,29 @@ public class MainActivity extends Activity {
         show(Screen.SETTINGS);
     }
 
-    private void requestAll() {
+    /** The Call Gateway's permissions only. */
+    private void requestCall() {
         List<String> needed = new ArrayList<>();
         needed.add(Manifest.permission.CALL_PHONE);
         needed.add(Manifest.permission.READ_PHONE_STATE);
         needed.add(Manifest.permission.READ_CALL_LOG);
         needed.add(Manifest.permission.RECORD_AUDIO);
-        needed.add(Manifest.permission.SEND_SMS);
         if (Build.VERSION.SDK_INT >= 26) needed.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        request(needed);
+    }
+
+    /** Asks for whichever of these isn't allowed yet. */
+    private void request(List<String> needed) {
         List<String> missing = new ArrayList<>();
         for (String p : needed) if (!granted(p)) missing.add(p);
         if (missing.isEmpty() || Build.VERSION.SDK_INT < 23) return; // below 6 they're granted at install
         requestPermissions(missing.toArray(new String[0]), REQUEST_PERMISSIONS);
+    }
+
+    private void request(String permission) {
+        List<String> one = new ArrayList<>();
+        one.add(permission);
+        request(one);
     }
 
     @android.annotation.TargetApi(23)
@@ -602,23 +629,23 @@ public class MainActivity extends Activity {
 
     // ---- SMS ----
 
-    /** The SMS gateway on/off switch, on Home and on SMS Settings (then redraws `back`). */
+    /** The SMS Gateway on/off switch, on Home and on SMS Settings (then redraws `back`). */
     private void smsSwitch(LinearLayout parent, Screen back) {
         boolean on = prefs.smsEnabled();
-        // The SMS server runs inside the gateway: with the gateway off it can't send yet.
-        boolean gatewayOn = GatewayService.running != null;
         Switch toggle = new Switch(this);
-        toggle.setText((on ? "SMS gateway on" : "SMS gateway off") + (on && !gatewayOn ? " (starts with the gateway)" : ""));
+        toggle.setText(on ? "SMS Gateway on" : "SMS Gateway off");
         toggle.setTextSize(16);
         toggle.setTextColor(TEXT);
         toggle.setChecked(on);
         toggle.setPadding(0, dp(10), 0, dp(4));
         toggle.setOnCheckedChangeListener((v, checked) -> {
             prefs.setSmsEnabled(checked);
+            GatewayLog.add(checked ? "SMS Gateway turned on" : "SMS Gateway turned off");
             GatewayService s = GatewayService.running;
-            if (s != null) s.restartSmsServer();
-            GatewayLog.add(checked ? "SMS gateway turned on" : "SMS gateway turned off");
-            if (checked && !granted(Manifest.permission.SEND_SMS)) requestAll();
+            if (!checked && !prefs.enabled()) stopService(new Intent(this, GatewayService.class));
+            else if (s == null) GatewayService.start(this);
+            else s.restartSmsServer();
+            if (checked) request(Manifest.permission.SEND_SMS); // only SMS: no call permissions
             show(back);
         });
         parent.addView(toggle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -672,7 +699,12 @@ public class MainActivity extends Activity {
             status.addView(d);
         }
         smsSwitch(status, Screen.SMS);
-        if (!allowed) checkRow(status, "SMS: send texts", false, "Allow", v -> requestAll());
+
+        LinearLayout check = card(page);
+        check.addView(sectionLabel("SMS Gateway setup"));
+        checkRow(check, "SMS: send texts", allowed, "Allow", v -> request(Manifest.permission.SEND_SMS));
+        checkRow(check, "SIMs: see which SIM sends (dual SIM)", granted(Manifest.permission.READ_PHONE_STATE), "Allow", v -> request(Manifest.permission.READ_PHONE_STATE));
+        if (Build.VERSION.SDK_INT >= 23) checkRow(check, "Keep running: battery saving off", keepsRunning(), "Fix", v -> askBatteryExemption());
 
         LinearLayout login = card(page);
         login.addView(sectionLabel("Enter in the PC server"));
@@ -779,7 +811,7 @@ public class MainActivity extends Activity {
         guideSection(page, "1. Set up this phone (once)", new String[] {
                 "Put a SIM with load in the phone and connect it to the office Wi-Fi.",
                 "The office Wi-Fi doesn't need internet. If the phone says \"This network has no internet access\", choose Stay connected (and \"Don't ask again\"). Calls use the SIM, not the internet.",
-                "Open Settings in this app and tap every button in the Setup checklist until every item shows a green dot.",
+                "On Home, switch on Call Gateway (it starts off) and allow what it asks. Then open Call Settings and tap every button in Call Gateway setup until every item shows a green dot. The Setup card on Home shows what is left.",
                 "Android 10 or newer: in Accessibility, open Call Gateway (under Downloaded / Installed apps) and switch it on. Without it, calls can't be recorded.",
                 "Android 13 or newer: if the Call Gateway switch is greyed out or says \"Restricted setting\", open the phone's Settings → Apps → Call Gateway (App info), tap the three dots ⋮ at the top right, tap Allow restricted settings and confirm with your PIN. Then go back to Accessibility and switch Call Gateway on. (The three dots only show this option after you have tried the switch once.)",
                 "Xiaomi, Oppo, Vivo, Realme, Huawei: in the phone's Settings → Apps → Call Gateway, turn on Autostart and set Battery to \"No restrictions\".",
@@ -806,7 +838,8 @@ public class MainActivity extends Activity {
                 "Recordings stay on this phone for " + RecordingStore.KEEP_DAYS + " days after reaching the PC, then are removed here (the PC keeps them).",
         });
         guideSection(page, "5. SMS: let the softphone send texts", new String[] {
-                "Open SMS Settings on the Home screen and switch on SMS gateway. Tap Allow if the app asks to send SMS.",
+                "On Home, switch on SMS Gateway (it starts off, on its own: calls don't need to be on). Tap Allow when it asks to send SMS.",
+                "In SMS Settings, tap every button in SMS Gateway setup until every item shows a green dot. \"SIMs\" is needed only to pick the sending SIM on a dual-SIM phone.",
                 "Under SIMs, check the SIM numbers (\"Number unknown\" just means the SIM doesn't store its own number), then pick the SIM in Send SMS from.",
                 "Enter the Device address, Username and Password from Enter in the PC server into the PC server's SMS settings.",
                 "This SMS login is separate from the call login. Change it under SMS login, then update the PC server to match.",

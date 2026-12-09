@@ -23,7 +23,9 @@ PC server  <-- recording (.m4a) after the call --> ▶ Play in the row's Call Hi
 ## Install (each phone, once)
 
 1. Copy `CallGateway.apk` to the phone and open it. Allow installing from this source.
-2. Open **Call Gateway** and tap, in order:
+2. Open **Call Gateway**. Both switches start **off** on a new install. Switch on **Call Gateway**
+   (and **SMS Gateway** if the phone sends texts); each asks only for its own permissions.
+   The **Setup** card on Home shows what each still needs. In **Call Settings → Call Gateway setup** tap, in order:
    - **Allow phone, microphone and call log**, and allow everything.
    - **Turn on recording (Accessibility → Call Gateway)** (Android 10+ only). Find *Call Gateway*
      under Accessibility / Downloaded apps and switch it on. Without it, Android 10+ blocks
@@ -62,7 +64,8 @@ Recordings are stored on the PC server in `recordings/` (or `RECORDINGS_DIR` in 
 
 ## SMS (v2)
 
-- **SMS** (Home): switch on *SMS gateway*, check the SIM numbers, pick *Send SMS from*. Enter the
+- **SMS** (Home): switch on *SMS Gateway* (it runs on its own; Call Gateway can stay off). In
+  **SMS Settings → SMS Gateway setup** allow sending SMS, and on dual-SIM phones *SIMs*. Check the SIM numbers, pick *Send SMS from*. Enter the
   *Device address* (port `8086`), *Username* and *Password* in the PC server. This login is separate
   from the call login.
 - Blasts are started from the softphone's **SMS** tab; the phone's SMS page shows one while it runs
