@@ -381,6 +381,25 @@
 .sms-preview dd { margin: 0; }
 .sms-preview .sms-preview-box { max-height: 22vh; overflow-y: auto; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sms-preview .sms-preview-box.numbers { max-height: 12vh; font-variant-numeric: tabular-nums; }
+/* The send confirmation's checklist (Ready to send?) */
+.sms-checklist { list-style: none; margin: 10px 0 0; padding: 0; }
+.sms-check { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-bottom: 1px solid var(--surface-soft); }
+.sms-check-icon { flex: none; width: 20px; height: 20px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.sms-check-ok .sms-check-icon { background: var(--success-soft); color: var(--success); }
+.sms-check-wait .sms-check-icon { background: var(--warning-soft); color: var(--warning); }
+.sms-check-no .sms-check-icon { background: var(--danger-soft); color: var(--danger); }
+.sms-check-body { flex: 1; min-width: 0; }
+.sms-check-line { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.sms-check-label { font-weight: 600; }
+.sms-check-value { text-align: right; overflow-wrap: anywhere; }
+.sms-check-wait .sms-check-value { color: var(--warning); font-weight: 700; }
+.sms-check-no .sms-check-value { color: var(--danger); font-weight: 700; }
+.sms-check-live.sms-check-ok .sms-check-value { color: var(--success); font-weight: 700; }
+.sms-check-note { margin-top: 2px; font-size: 11px; color: var(--text-secondary); }
+.sms-check-more { margin-top: 4px; font-size: 11px; }
+.sms-check-more summary { cursor: pointer; color: var(--accent-text); font-weight: 600; }
+.modal-actions.confirm-stacked { flex-direction: column-reverse; align-items: stretch; }
+.modal-actions.confirm-stacked .btn { width: 100%; justify-content: center; min-height: 40px; }
 
 /* ============================================
    Upload dropzone

@@ -119,15 +119,21 @@ export default function CallgateSettings({ config, token, onSaved, onUpdated, ki
       const sims = (data.sims || []).map((s) => `SIM ${s.slot}${s.carrier ? ` · ${s.carrier}` : ''} · ${s.number || 'number unknown'}${s.sending ? ' (sends)' : ''}`);
       // The numbers the phone reads off its SIMs replace the ones here: the SIM card may have been
       // changed. Many SIMs don't store their number; then the typed one stays.
+      // A slot with no SIM is cleared (only when the phone lists its SIMs: old Android lists none).
       const changed = [];
       for (const s of data.sims || []) {
         const n = simDigits(s.number);
         if (n.length !== 11) continue;
-        if (s.slot === 1 && n !== simDigits(sim1)) { setSim1(n); changed.push(`SIM 1 to ${n}`); }
-        if (s.slot === 2 && n !== simDigits(sim2)) { setSim2(n); changed.push(`SIM 2 to ${n}`); }
+        if (s.slot === 1 && n !== simDigits(sim1)) { setSim1(n); changed.push(`Updated SIM 1 to ${n}`); }
+        if (s.slot === 2 && n !== simDigits(sim2)) { setSim2(n); changed.push(`Updated SIM 2 to ${n}`); }
+      }
+      const listed = data.sims || [];
+      if (listed.length) {
+        if (sim1.trim() && !listed.some((s) => s.slot === 1)) { setSim1(''); changed.push('Cleared SIM 1 (no SIM in that slot)'); }
+        if (sim2.trim() && !listed.some((s) => s.slot === 2)) { setSim2(''); changed.push('Cleared SIM 2 (no SIM in that slot)'); }
       }
       const isSaved = !isNew && data.url === config.url; // the server updated the saved phone
-      const fill = changed.length ? `\nUpdated ${changed.join(' and ')}.${isSaved ? ' Saved.' : ' Click Save to keep it.'}` : '';
+      const fill = changed.length ? `\n${changed.join('. ')}.${isSaved ? ' Saved.' : ' Click Save to keep it.'}` : '';
       setMsg({ ok: true, text: `SMS gateway reachable at ${data.url} and the login works.${sims.length ? `\n${sims.join('\n')}` : ''}${fill}` });
       if (data.saved && onUpdated) onUpdated();
       return;
@@ -181,6 +187,11 @@ export default function CallgateSettings({ config, token, onSaved, onUpdated, ki
             <input className="softphone-input" value={sim2} onChange={(e) => setSim2(e.target.value)} placeholder="09XXXXXXXXX" inputMode="tel" maxLength={20} />
           </label>
         </div>
+      )}
+      {kind === 'sms' && (
+        <p className="softphone-optional softphone-callgate-simhint">
+          Leave a box blank when that slot has no SIM or no number. The SIM that sends needs its number here (unless Check device reads it).
+        </p>
       )}
       <div className="softphone-callgate-actions">
         {kind === 'sms' && (

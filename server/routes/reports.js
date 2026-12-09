@@ -284,7 +284,7 @@ const statsParams = (q) => {
   return [day(q.from), day(q.to), /^\d+$/.test(q.campaignId || '') ? Number(q.campaignId) : null];
 };
 
-// SMS stats per campaign, spreadsheet, sheet, agent and sending number, for blasts
+// SMS stats per series (good | bad | unknown), campaign, spreadsheet, sheet, agent and sending number, for blasts
 // started from..to (YYYY-MM-DD, both optional), optionally one campaign.
 router.get('/sms', async (req, res) => {
   try {
@@ -292,16 +292,19 @@ router.get('/sms', async (req, res) => {
       `SELECT COALESCE(c.name, '(no campaign)') AS campaign, COALESCE(s.name, '(no sheet open)') AS spreadsheet,
               COALESCE(sh.name, '') AS sheet, COALESCE(NULLIF(u.full_name, ''), u.username, 'Deleted user') AS agent,
               COALESCE(sl.sim_number, '') AS sim_number,
+              -- Kept with the blast; older blasts go by the lists of now.
+              COALESCE(sl.series_kind, ser.kind, 'unknown') AS series,
               COUNT(*)::int AS blasts, SUM(sl.total)::int AS total, SUM(sl.sent)::int AS sent, SUM(sl.failed)::int AS failed
        FROM sms_logs sl
        LEFT JOIN campaigns c ON c.id = sl.campaign_id
        LEFT JOIN spreadsheets s ON s.id = sl.spreadsheet_id
        LEFT JOIN sheets sh ON sh.id = sl.sheet_id
        LEFT JOIN users u ON u.id = sl.user_id
+       LEFT JOIN sms_series ser ON ser.prefix = LEFT(sl.sim_number, 4)
        WHERE ($1::date IS NULL OR sl.created_at >= ${dayStart('$1::date')}) AND ($2::date IS NULL OR sl.created_at < ${dayStart('$2::date + 1')})
          AND ($3::int IS NULL OR sl.campaign_id = $3)
-       GROUP BY 1, 2, 3, 4, 5
-       ORDER BY 1, 2, 3, 4, 5`,
+       GROUP BY 1, 2, 3, 4, 5, 6
+       ORDER BY 6 DESC, 1, 2, 3, 4, 5`,
       statsParams(req.query)
     );
     res.json({ rows });

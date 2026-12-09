@@ -8,8 +8,8 @@ import Skeleton from '../Skeleton';
 const split = (text) => text.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
 
 // Admin → SMS Settings: which SIM series (first 4 digits of the agent's own SIM
-// number) may send SMS, and today's requests to send from a bad-series SIM.
-//   good: sends freely · bad: needs an approved request (that SIM, until midnight) · unlisted: can't send
+// number) are known, and today's requests to send from an unknown-series SIM.
+//   good, bad: send freely (kept apart in the SMS stats) · unlisted: needs an approved request (that SIM, until midnight)
 export default function SmsSettingsTab({ headers }) {
   const [good, setGood] = useState('');
   const [bad, setBad] = useState('');
@@ -91,8 +91,9 @@ export default function SmsSettingsTab({ headers }) {
       <section className="admin-section">
         <h2>SIM series</h2>
         <p className="page-subtitle">
-          The first 4 digits of the agent's own SIM number (e.g. 0917), checked when they save it in the softphone's SMS setup and on every send.
-          <b> Good</b> sends freely. <b>Bad</b> needs an admin to approve a request, good for that SIM until midnight. A series in neither list can't send.
+          The first 4 digits of the agent's own SIM number (e.g. 0917), checked on every send.
+          A series in either list sends right away, no approval needed; <b>Good</b> and <b>Bad</b> are kept apart in Reports → SMS stats.
+          A series in neither list is <b>unknown</b>: the agent requests approval, and once approved that SIM sends until midnight.
         </p>
         {loading.series ? <Skeleton kind="form" rows={2} /> : <div className="sms-series">
           <label>
@@ -100,7 +101,7 @@ export default function SmsSettingsTab({ headers }) {
             <textarea value={good} onChange={(e) => setGood(e.target.value)} rows={8} placeholder={'0917\n0918'} spellCheck={false} />
           </label>
           <label>
-            <span className="sms-series-title bad">Bad series (needs approval)</span>
+            <span className="sms-series-title bad">Bad series</span>
             <textarea value={bad} onChange={(e) => setBad(e.target.value)} rows={8} placeholder="0905" spellCheck={false} />
           </label>
         </div>}
@@ -113,7 +114,7 @@ export default function SmsSettingsTab({ headers }) {
 
       <section className="admin-section">
         <h2>Requests today {pending > 0 && <span className="admin-live-badge">{pending} waiting</span>}</h2>
-        <p className="page-subtitle">Agents ask here to send from a bad-series SIM. Updates every 10 seconds; requests end at midnight. Reactivate approves a revoked or rejected request again, without the agent asking.</p>
+        <p className="page-subtitle">Agents ask here to send from an unknown-series SIM (in neither list). Updates every 10 seconds; requests end at midnight. Reactivate approves a revoked or rejected request again, without the agent asking.</p>
         {loading.requests ? <Skeleton kind="table" /> : requests.length === 0 ? (
           <div className="goip-updated">No requests today.</div>
         ) : (

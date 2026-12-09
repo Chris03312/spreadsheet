@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../AuthContext';
-import { useConfirm } from '../ConfirmDialog';
+import { useConfirm, useConfirmButton } from '../ConfirmDialog';
 import { SIM_POLL_MS, deviceLabel, setTabDevice, simLabel as labelOf, tabDevice } from './smsDevice';
 import Skeleton from '../Skeleton';
 
@@ -31,6 +31,60 @@ function smsParts(text) {
   const one = gsm ? 160 : 70;
   const many = gsm ? 153 : 67;
   return text.length <= one ? 1 : Math.ceil(text.length / many);
+}
+
+// The sending SIM's series status: [value, tone, note], e.g. ['Allowed (bad series 0938)', 'ok', …].
+// Only 'ok' may send. Good and bad series are on the admin's lists and send right away; only an
+// unknown series needs today's approval.
+export function seriesStatus(gate) {
+  if (!gate) return ['Checking…', 'wait', ''];
+  if (!gate.number) return ["Can't tell", 'no', gate.message || "Can't send from this SIM."];
+  const series = gate.number.slice(0, 4);
+  if (gate.ok && gate.kind) return [`Allowed (${gate.kind} series ${series})`, 'ok', "On the admin's series list: no approval needed."];
+  const unknown = `(unknown series ${series})`;
+  if (gate.ok) return [`Approved for today ${unknown}`, 'ok', 'An admin approved this SIM until midnight.'];
+  const status = gate.request && gate.request.status;
+  if (status === 'pending') return [`Waiting for approval ${unknown}`, 'wait', 'Updates the moment an admin decides.'];
+  if (status === 'rejected') return [`Rejected ${unknown}`, 'no', 'An admin rejected this SIM for today.'];
+  if (status === 'revoked') return [`Approval revoked ${unknown}`, 'no', 'An admin took back the approval for today.'];
+  return [`Needs approval ${unknown}`, 'no', 'Request it in ⚙ → SMS setup.'];
+}
+
+// One line of the send checklist: a tick, a clock or a cross, its label and value, a note under them.
+const ICONS = { ok: 'M20 6 9 17l-5-5', wait: 'M12 7v5l3 2', no: 'M18 6 6 18M6 6l12 12' };
+function CheckRow({ tone = 'ok', label, value, note, children, live }) {
+  return (
+    <li className={`sms-check sms-check-${tone}${live ? ' sms-check-live' : ''}`}>
+      <span className="sms-check-icon" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d={ICONS[tone]} /></svg>
+      </span>
+      <div className="sms-check-body">
+        <div className="sms-check-line">
+          <span className="sms-check-label">{label}</span>
+          <span className="sms-check-value" role={live ? 'status' : undefined}>{value}</span>
+        </div>
+        {note && <div className="sms-check-note">{note}</div>}
+        {children}
+      </div>
+    </li>
+  );
+}
+
+// The checklist's Series status, live while it is open: asked again when an admin decides
+// (call:sms-gate) and every 5 s. Holds back Send, and says why on it, unless the SIM may send now.
+function SeriesRow({ api, socket }) {
+  const [gate, setGate] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const ask = () => api('/gate').then((g) => { if (live) setGate(g); }).catch((err) => { if (live) setGate({ ok: false, message: err.message }); });
+    ask();
+    const t = setInterval(ask, 5000);
+    if (socket) socket.on('call:sms-gate', ask);
+    return () => { live = false; clearInterval(t); if (socket) socket.off('call:sms-gate', ask); };
+  }, [api, socket]);
+  const [value, tone, note] = seriesStatus(gate);
+  useConfirmButton(tone !== 'ok', !gate ? 'Checking…' : tone === 'wait' ? 'Waiting for approval…' : tone === 'no' ? "Can't send from this SIM" : null);
+  return <CheckRow tone={tone} label="Series status" value={value} note={note} live />;
 }
 
 const count = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
@@ -151,6 +205,7 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
 
   // A request waiting for an admin: the /status check below picks up the decision.
   const waiting = !!(gate && gate.request && gate.request.status === 'pending');
+  const needsApproval = !!(gate && !gate.ok && gate.number && !gate.kind); // unknown series, not approved today
 
 
   const running = !!(progress && progress.running); // declared before the effects below use it
@@ -176,8 +231,8 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
     };
     const t = setInterval(() => { if (document.visibilityState === 'visible') ask(); }, SIM_POLL_MS);
     const onBlast = (d) => { if (isMine(d)) ask(); };
-    if (socket) { socket.on('call:sim-changed', ask); socket.on('call:sms-progress', onBlast); }
-    return () => { clearInterval(t); if (socket) { socket.off('call:sim-changed', ask); socket.off('call:sms-progress', onBlast); } };
+    if (socket) { socket.on('call:sim-changed', ask); socket.on('call:sms-progress', onBlast); socket.on('call:sms-gate', ask); }
+    return () => { clearInterval(t); if (socket) { socket.off('call:sim-changed', ask); socket.off('call:sms-progress', onBlast); socket.off('call:sms-gate', ask); } };
   }, [running, setUp, api, track, showSim, socket, isMine]);
 
   // While a blast runs, and until the SIM has reported its last numbers, follow it (each read
@@ -218,22 +273,26 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
 
   const start = async () => {
     const ok = await confirm({
-      title: 'Send this SMS?',
-      confirmLabel: 'Confirm',
+      title: 'Ready to send?',
+      message: 'Check each line. Send unlocks when all are green.',
+      confirmLabel: `Send ${numbers.length.toLocaleString()} SMS`,
+      stacked: true,
       details: (
-        <dl className="sms-preview">
-          <dt>Message</dt>
-          <dd className="sms-preview-box">{message}</dd>
-          <dt>Length</dt>
-          <dd>{count(message.length, 'character')} · {parts} SMS per number</dd>
-          <dt>Send to</dt>
-          <dd><strong>{count(numbers.length, 'number')}</strong> (any on the do-not-call list are skipped)</dd>
-          <dd className="sms-preview-box numbers">{numbers.join('\n')}</dd>
-          <dt>Sends from</dt>
-          <dd>{simLabel}</dd>
-          <dt>Estimated time</dt>
-          <dd><strong>{blastTime(numbers.length, delaySec)}</strong> ({count(numbers.length, 'number')} × {delaySec} seconds)</dd>
-        </dl>
+        <div className="sms-preview">
+          <div className="sms-preview-box">{message}</div>
+          <ul className="sms-checklist">
+            <CheckRow label="Message" value={count(message.length, 'character')} note={`${parts} SMS per number`} />
+            <CheckRow label="Recipients" value={count(numbers.length, 'number')} note="Do-not-call numbers are skipped">
+              <details className="sms-check-more">
+                <summary>Show numbers</summary>
+                <div className="sms-preview-box numbers">{numbers.join('\n')}</div>
+              </details>
+            </CheckRow>
+            <CheckRow label="Sending SIM" value={simLabel} />
+            <SeriesRow api={api} socket={socket} />
+            <CheckRow label="Estimated time" value={blastTime(numbers.length, delaySec)} note={`${count(numbers.length, 'number')} × ${delaySec} seconds`} />
+          </ul>
+        </div>
       ),
     });
     if (!ok) return;
@@ -379,18 +438,18 @@ function SmsSender({ token, socket, onSetup, spreadsheetId, sheetId, deviceId, p
         </div>
       )}
 
-      {/* Bad-series SIMs: the request is made in ⚙ → SMS setup; other refusals show after Send. */}
-      {gate && !gate.ok && gate.kind === 'bad' && (
+      {/* Unknown-series SIMs: the request is made in ⚙ → SMS setup; other refusals show after Send. */}
+      {needsApproval && (
         <div className="softphone-sms-gate">
-          {waiting ? `Waiting for an admin to approve sending from SIM ${gate.number} today…` : `SIM ${gate.number} is a restricted series. Request approval in ⚙ → SMS setup.`}
+          {waiting ? `Waiting for an admin to approve sending from SIM ${gate.number} today…` : `SIM ${gate.number} is an unknown series. Request approval in ⚙ → SMS setup.`}
         </div>
       )}
-      {gate && gate.ok && gate.kind === 'bad' && <div className="softphone-sms-hint">SIM {gate.number}: approved for today.</div>}
+      {gate && gate.ok && !gate.kind && <div className="softphone-sms-hint">SIM {gate.number}: approved for today.</div>}
 
       {running ? (
         <button type="button" className="softphone-call-btn hangup wide" onClick={stop} disabled={busy}>{busy ? 'Cancelling…' : 'Cancel'}</button>
       ) : (
-        <button type="button" className="softphone-call-btn dial wide" onClick={start} disabled={busy || !numbers.length || !message.trim() || (gate && !gate.ok && gate.kind === 'bad')}>
+        <button type="button" className="softphone-call-btn dial wide" onClick={start} disabled={busy || !numbers.length || !message.trim() || needsApproval}>
           {busy ? 'Checking the phone…' : `Send to ${numbers.length} number${numbers.length === 1 ? '' : 's'}`}
         </button>
       )}

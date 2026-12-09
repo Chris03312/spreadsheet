@@ -1436,6 +1436,9 @@ table:not(.htCore) tr:hover td {
 .sms-series-title { font-size: 12px; font-weight: 600; }
 .sms-series-title.good { color: var(--accent); }
 .sms-series-title.bad { color: var(--danger); }
+.sms-series-title.unknown { color: var(--warning); }
+.sms-report-series { margin-top: 14px; }
+.sms-report-series h3 { margin: 0 0 6px; font-size: 13px; }
 .sms-series-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0; }
 .sms-req { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 11px; background: var(--surface-2); }
 .sms-req.pending { background: var(--warning-soft, #fef3c7); color: var(--warning-text, #92400e); }

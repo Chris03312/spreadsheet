@@ -94,8 +94,8 @@ async function main() {
     assert.strictEqual(r.body.url, 'http://192.168.1.50:8086', 'default SMS port');
     assert.strictEqual((await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, sim1: 'abc' })).status, 400, 'SIM number: a mobile');
     r = await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, sim1: '09051234567' });
-    assert.strictEqual(r.status, 400, 'unlisted series refused at save');
-    assert.match(r.body.error, /0905 isn't allowed/);
+    assert.strictEqual(r.status, 200, 'an unlisted series still saves: sending checks it');
+    assert.strictEqual(r.body.sim1, '09051234567');
     r = await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', password: 'secret', sim1: '0917 111 2222', sim2: '' });
     assert.deepStrictEqual(noId(r.body), { url: `http://${LAN}:${PHONE_PORT}`, username: 'sms', hasPassword: true, sim1: '09171112222', sim2: '' });
     const phone1 = r.body.id;
@@ -108,7 +108,7 @@ async function main() {
     r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' }); // blank = saved password
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.sims[0].number, '09170000001');
-    // The SIM in the phone was changed: its number replaces the saved one; an unread SIM 2 stays.
+    // The SIM in the phone was changed: its number replaces the saved one.
     assert.strictEqual(r.body.saved.sim1, '09170000001');
     assert.strictEqual((await call(agent, 'GET', '/me')).body.sim1, '09170000001');
     r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' });
@@ -117,7 +117,7 @@ async function main() {
     r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', password: 'secret', new: true });
     assert.strictEqual(r.body.saved, null, 'adding another phone never changes a saved one');
     r = await call(agent, 'POST', '/me/check', { url: `${LAN}:${PHONE_PORT}`, username: 'sms' });
-    assert.deepStrictEqual([r.body.saved.sim1, r.body.saved.sim2], ['09170000001', '09173334444']);
+    assert.deepStrictEqual([r.body.saved.sim1, r.body.saved.sim2], ['09170000001', ''], 'the phone lists no SIM 2: cleared');
     await pool.query("UPDATE sms_devices SET sim1 = '09171112222', sim2 = NULL WHERE id = $1", [phone1]); // as the tests below expect
     for (const bad of ['127.0.0.1:8086', '8.8.8.8', 'localhost']) {
       assert.strictEqual((await call(agent, 'POST', '/me/check', { url: bad })).status, 400, `${bad}: not on the office network`);
@@ -224,30 +224,36 @@ async function main() {
     assert.match((await call(agent, 'GET', '/gate')).body.message, /no SIM card/, 'nothing saved, nothing listed');
     noSims = false;
 
-    // ---- Bad series: needs today's approval ----
+    // ---- Listed series (good or bad) send without approval; only an unknown one needs it ----
     await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', sim1: '09181112222' });
     r = await call(agent, 'GET', '/gate');
-    assert.deepStrictEqual([r.body.ok, r.body.kind, r.body.request], [false, 'bad', null]);
+    assert.deepStrictEqual([r.body.ok, r.body.kind], [true, 'bad'], 'bad series: no approval needed');
+    assert.deepStrictEqual((await call(agent, 'GET', '/status')).body.gate, r.body, '/status carries the same gate');
+    await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', sim1: '09051112222' });
+    r = await call(agent, 'GET', '/gate');
+    assert.deepStrictEqual([r.body.ok, r.body.kind, r.body.request], [false, null, null], 'unknown series: needs approval');
     r = await call(agent, 'POST', '/blast', { numbers: ['09171234567'], message: 'Hi' });
-    assert.strictEqual(r.status, 403, 'bad series without approval');
-    assert.match(r.body.error, /restricted series/);
+    assert.strictEqual(r.status, 403, 'unknown series without approval');
+    assert.match(r.body.error, /is unknown/);
     assert.strictEqual((await call(agent, 'POST', '/requests', {})).status, 400, 'no numbers');
     r = await call(agent, 'POST', '/requests', { sim1: '09171112222' });
     assert.deepStrictEqual([r.status, r.body.request], [200, null], 'good series: nothing to approve, and not an error');
     assert.match(r.body.message, /No approval needed/);
-    r = await call(agent, 'POST', '/requests', { sim1: '09181112222', sim2: '09171112222', reason: 'Promo today' });
+    assert.strictEqual((await call(agent, 'POST', '/requests', { sim1: '09181112222' })).body.request, null, 'bad series: nothing to approve either');
+    r = await call(agent, 'POST', '/requests', { sim1: '09051112222', sim2: '09171112222', reason: 'Promo today' });
     assert.strictEqual(r.body.request.status, 'pending');
-    assert.strictEqual((await call(agent, 'POST', '/requests', { sim1: '09181112222' })).body.request.id, r.body.request.id, 'one open request covers both SIMs');
+    assert.strictEqual((await call(agent, 'POST', '/requests', { sim1: '09051112222' })).body.request.id, r.body.request.id, 'one open request covers both SIMs');
     assert.strictEqual((await call(agent, 'GET', '/requests/mine')).body.request.id, r.body.request.id);
     const reqId = r.body.request.id;
     assert.strictEqual((await call(agent, 'GET', '/requests')).status, 403, 'agents cannot list requests');
-    assert.ok((await call(admin, 'GET', '/requests')).body.requests.some((x) => x.id === reqId && x.reason === 'Promo today' && x.sim_number2 === '09171112222' && x.kind1 === 'bad' && x.kind2 === 'good'));
+    assert.ok((await call(admin, 'GET', '/requests')).body.requests.some((x) => x.id === reqId && x.reason === 'Promo today' && x.sim_number2 === '09171112222' && x.kind1 === null && x.kind2 === 'good'));
     assert.strictEqual((await call(agent, 'POST', `/requests/${reqId}/decide`, { approve: true })).status, 403, 'agents cannot approve');
     assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/decide`, { approve: true })).body.status, 'approved');
     assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/decide`, { approve: false })).status, 409, 'decided once');
     assert.strictEqual((await call(agent, 'GET', '/gate')).body.ok, true, 'approved for today');
     assert.strictEqual((await call(agent, 'POST', '/blast', { numbers: ['09171234567'], message: 'Hi' })).status, 200, 'approved: sends');
     assert.strictEqual(running, true);
+    assert.strictEqual((await pool.query('SELECT series_kind FROM sms_logs WHERE user_id = $1 ORDER BY id DESC LIMIT 1', [agent.id])).rows[0].series_kind, 'unknown', 'the series is kept with the blast');
     assert.strictEqual((await call(agent, 'POST', `/requests/${reqId}/revoke`)).status, 403, 'agents cannot revoke');
     assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/revoke`)).body.status, 'revoked');
     assert.strictEqual(running, false, 'revoke stops the blast sending from that SIM');
@@ -258,7 +264,7 @@ async function main() {
     assert.strictEqual((await call(agent, 'GET', '/gate')).body.ok, true, 'reactivated: may send again');
     assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/reactivate`)).status, 409, 'already approved');
     await call(admin, 'POST', `/requests/${reqId}/revoke`);
-    r = await call(agent, 'POST', '/requests', { sim1: '09181112222' });
+    r = await call(agent, 'POST', '/requests', { sim1: '09051112222' });
     assert.ok(r.body.request.id !== reqId && r.body.request.status === 'pending', 'can ask again after a revoke');
     assert.strictEqual((await call(admin, 'POST', `/requests/${reqId}/reactivate`)).status, 409, 'asked again: the newer request counts');
     assert.strictEqual((await call(admin, 'GET', '/requests')).body.requests.find((x) => x.id === reqId).asked_again, true);
@@ -269,7 +275,7 @@ async function main() {
     await call(agent, 'PUT', '/me', { url: `${LAN}:${PHONE_PORT}`, username: 'sms', sim1: '09171112222' });
 
     // Blast limit: 10 per user per hour (6 above reached the limit check: the DNC-only one, the blast, the refused second blast,
-    // the two-phone pair, the bad-series one).
+    // the two-phone pair, the unknown-series one).
     for (let i = 0; i < 3; i++) assert.strictEqual((await call(agent, 'POST', '/blast', { numbers: [DNC], message: 'Hi' })).status, 400);
     r = await call(agent, 'POST', '/blast', { numbers: ['09171234567'], message: 'Hi' });
     assert.strictEqual(r.status, 429);

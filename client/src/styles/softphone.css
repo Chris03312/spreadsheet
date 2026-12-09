@@ -957,6 +957,7 @@ body.softphone-history-docked .proto-sheet { margin-right: calc(var(--softphone-
 .softphone-sms-log .softphone-sms-hint { font-family: inherit; }
 .softphone-sms-select { width: 100%; box-sizing: border-box; padding: 7px 9px; font-family: inherit; text-align: left; letter-spacing: 0; text-overflow: ellipsis; }
 .softphone-optional { color: var(--text-muted); font-weight: 400; }
+.softphone-callgate-simhint { margin: 4px 0 0; font-size: 12px; line-height: 1.4; }
 .softphone-callgate-sim { flex: 1 1 0; min-width: 0; }
 .softphone-sms textarea.readonly { background: var(--surface-soft); color: var(--text-secondary); cursor: default; }
 .softphone-sms-gate { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--warning, #f59e0b); border-radius: 8px; background: var(--warning-soft, #fef3c7); color: var(--warning-text, #92400e); font-size: 11.5px; }

@@ -13,7 +13,7 @@
 //   POST /blast {numbers, message, delaySec, spreadsheetId, sheetId}  one message to many numbers (DNC numbers skipped; 10 per user per hour)
 //   GET /blast, DELETE /blast       progress, stop
 //   GET /gate                       may the sending SIM send now? (its series, today's request)
-//   POST /requests {reason}         ask to send from a bad-series SIM today
+//   POST /requests {reason}         ask to send from an unknown-series SIM today
 //   GET /requests, POST /requests/:id/decide {approve}   admins: today's requests
 //   POST /requests/:id/revoke, /requests/:id/reactivate  admins: take back an approval, give it (back)
 //   GET/PUT /series {good, bad}     admins: the 4-digit SIM series lists
@@ -25,6 +25,7 @@ const { requireRole } = require('../middleware/auth');
 const { cleanPhoneUrl, phoneFetch } = require('../lib/callgate');
 const { encryptSecret, decryptSecret } = require('../lib/crypto');
 const { normalizePhone } = require('../lib/phone');
+const { toMain } = require('../lib/internal');
 
 const router = express.Router();
 const adminOnly = requireRole('admin');
@@ -110,6 +111,14 @@ function cleanSim(v) {
 
 // ---- SIM series ----
 
+// Tells these agents' open softphones that whether their SIM may send changed (an admin decided a
+// request, or changed the series lists): the send confirmation shows it at once. Best effort.
+function tellAgents(userIds) {
+  for (const id of new Set(userIds)) {
+    toMain('/internal/emit', { room: `call:user:${id}`, event: 'call:sms-gate', payload: {} }).catch(() => {});
+  }
+}
+
 // 'good' | 'bad' | null (unlisted, or not a PH mobile) for a SIM number.
 async function seriesOf(number) {
   const n = normalizePhone(number);
@@ -129,12 +138,11 @@ async function gateFor(userId, number, noSim = false) {
      WHERE user_id = $1 AND $2 IN (sim_number, sim_number2) AND day = ${TODAY} ORDER BY id DESC LIMIT 1`, [userId, n])]);
   const request = rows[0] || null;
   const series = n.slice(0, 4);
-  if (kind === 'good') return { ok: true, number: n, kind, request: null, message: '' };
-  if (kind === 'bad') {
-    const ok = !!request && request.status === 'approved';
-    return { ok, number: n, kind, request, message: ok ? '' : `SIM ${n} is a restricted series (${series}). Request approval from an admin to send from it today.` };
-  }
-  return { ok: false, number: n, kind: null, request: null, message: `SIM ${n}: series ${series} isn't allowed to send SMS. Ask an admin to add it in SMS Settings.` };
+  // Good and bad series are both on the admin's lists: they send right away. An unknown (unlisted)
+  // series needs today's approval for that SIM.
+  if (kind) return { ok: true, number: n, kind, request: null, message: '' };
+  const ok = !!request && request.status === 'approved';
+  return { ok, number: n, kind: null, request, message: ok ? '' : `SIM ${n}: series ${series} is unknown. Request approval from an admin to send from it today.` };
 }
 
 router.get('/me', async (req, res) => {
@@ -162,9 +170,7 @@ router.put('/me', async (req, res) => {
   const sim1 = cleanSim(req.body.sim1);
   const sim2 = cleanSim(req.body.sim2);
   if (sim1 === false || sim2 === false) return res.status(400).json({ error: 'A SIM number is a mobile number, e.g. 09171234567 (leave it blank if there is no SIM).' });
-  for (const [label, n] of [['SIM 1', sim1], ['SIM 2', sim2]]) {
-    if (n && !(await seriesOf(n))) return res.status(400).json({ error: `${label}: series ${n.slice(0, 4)} isn't allowed to send SMS. Ask an admin to add it in SMS Settings.` });
-  }
+  // The series isn't checked here: saving only saves. Sending checks it (gateFor), and Request asks an admin.
   const username = String(req.body.username ?? '').trim().slice(0, 100) || null;
   const plain = String(req.body.password ?? '').slice(0, 200);
   try {
@@ -190,7 +196,7 @@ router.put('/me', async (req, res) => {
 
 // Checks the form's (unsaved) values; blank password = the saved one. Returns the SIMs.
 // On the saved phone, the numbers its SIMs report replace the saved ones (the SIM card was changed);
-// a SIM that doesn't store its number keeps the typed one. saved: the new setup, null = nothing changed.
+// a SIM that doesn't store its number keeps the typed one, an empty slot is cleared. saved: the new setup, null = nothing changed.
 // Office-network addresses only (cleanPhoneUrl), and rate-limited per user.
 router.post('/me/check', async (req, res) => {
   const url = cleanPhoneUrl(req.body.url, SMS_PORT);
@@ -202,13 +208,18 @@ router.post('/me/check', async (req, res) => {
     const password = String(req.body.password ?? '') || decryptSecret((current || {}).password);
     const status = await phoneApi({ url, user: String(req.body.username ?? '').trim(), password }, 'GET', '/status');
     const sims = (status && status.sims) || [];
-    const read = (slot) => cleanSim((sims.find((s) => s.slot === slot) || {}).number) || null;
+    // A slot the phone lists without a number keeps the saved one; a slot it doesn't list has no SIM:
+    // cleared. A phone that lists no SIMs at all (old Android) changes nothing.
+    const next = (slot, savedNumber) => {
+      const sim = sims.find((s) => s.slot === slot);
+      if (!sim) return sims.length ? null : savedNumber;
+      return cleanSim(sim.number) || savedNumber;
+    };
     let saved = null;
     if (current && current.url === url) {
       const { rows } = await pool.query(
-        `UPDATE sms_devices SET sim1 = COALESCE($2, sim1), sim2 = COALESCE($3, sim2)
-         WHERE id = $1 AND (sim1, sim2) IS DISTINCT FROM (COALESCE($2, sim1), COALESCE($3, sim2)) RETURNING *`,
-        [current.id, read(1), read(2)]);
+        `UPDATE sms_devices SET sim1 = $2, sim2 = $3 WHERE id = $1 AND (sim1, sim2) IS DISTINCT FROM ($2, $3) RETURNING *`,
+        [current.id, next(1, current.sim1), next(2, current.sim2)]);
       if (rows[0]) saved = setupOut(rows[0]);
     }
     res.json({ ok: true, url, sims, saved });
@@ -277,25 +288,31 @@ router.post('/blast', withPhone(async (phone, req) => {
   const sheetId = Number.isInteger(req.body.sheetId) ? req.body.sheetId : null;
   const spreadsheetId = Number.isInteger(req.body.spreadsheetId) ? req.body.spreadsheetId : null;
   await pool.query(
-    `INSERT INTO sms_logs (user_id, message, total, skipped_dnc, skipped_invalid, sim_number, spreadsheet_id, sheet_id, campaign_id, device_id)
-     SELECT $1, $2, $3, $4, $5, $6, s.id, sh.id, s.campaign_id, $9
+    `INSERT INTO sms_logs (user_id, message, total, skipped_dnc, skipped_invalid, sim_number, spreadsheet_id, sheet_id, campaign_id, device_id, series_kind)
+     SELECT $1, $2, $3, $4, $5, $6, s.id, sh.id, s.campaign_id, $9, $10
      FROM (SELECT 1) one
      LEFT JOIN spreadsheets s ON s.id = $7
      LEFT JOIN sheets sh ON sh.id = $8 AND sh.spreadsheet_id = s.id`,
-    [req.user.id, message, sendTo.length, dnc.size, invalid, from, spreadsheetId, sheetId, phone.id]
+    [req.user.id, message, sendTo.length, dnc.size, invalid, from, spreadsheetId, sheetId, phone.id, gate.kind || 'unknown']
   );
   return withToday(req.user.id, { ...progress, skippedDnc: dnc.size, skippedInvalid: invalid });
 }));
 
-// The number the blast goes out from: the agent's saved number for the SIM the phone sends
-// from, else the number the phone reads, else the saved SIM 1 number, else SIM 2. null if none.
+// The number the blast goes out from (its series is checked), null if it can't be told:
+// - the phone says which SIM sends: the agent's saved number for that slot, else the number the
+//   phone reads. Never the other SIM's number: a blank SIM would pass under the other's series.
+//   With one SIM in the phone, the one saved number is its number, whichever box it was typed in.
+// - the phone doesn't say (can't list its SIMs): the saved SIM 1 number, else SIM 2.
 // sims: the phone's SIM list (null when it couldn't be asked).
 function sendingNumber(phone, sims) {
   const list = sims || [];
   const sim = list.find((s) => s.sending) || (list.length === 1 ? list[0] : null);
-  const typed = sim && sim.slot === 2 ? phone.sim2 : sim && sim.slot === 1 ? phone.sim1 : null;
-  return typed || (sim && sim.number) || phone.sim1 || phone.sim2 || null;
+  if (!sim) return phone.sim1 || phone.sim2 || null;
+  const typed = sim.slot === 2 ? phone.sim2 : sim.slot === 1 ? phone.sim1 : null;
+  if (typed || sim.number) return typed || sim.number;
+  return list.length === 1 ? phone.sim1 || phone.sim2 || null : null;
 }
+router.sendingNumber = sendingNumber; // for tests
 
 // The phone's SIMs, null when it can't be reached (the blast itself then reports that).
 const phoneSims = (phone) => phoneApi(phone, 'GET', '/status').then((s) => (s && s.sims) || [], () => null);
@@ -308,7 +325,7 @@ async function gateNow(userId, phone) {
 
 router.get('/gate', withPhone((phone, req) => gateNow(req.user.id, phone)));
 
-// ---- Requests to send from a bad-series SIM (approved for that SIM until midnight) ----
+// ---- Requests to send from an unknown-series SIM (approved for that SIM until midnight) ----
 
 // One request for the typed SIM 1 / SIM 2 together (the phone needn't be saved yet).
 router.post('/requests', async (req, res) => {
@@ -321,8 +338,8 @@ router.post('/requests', async (req, res) => {
     }
     if (!nums.length) return res.status(400).json({ error: 'Enter a SIM number first.' });
     const kinds = await Promise.all(nums.map(seriesOf));
-    // Unlisted series may be asked about too: the admin sees "unknown series" and can add it.
-    if (kinds.every((k) => k === 'good')) return res.json({ request: null, message: 'No approval needed: these SIMs can send right away.' });
+    // Only unknown (unlisted) series need approval: the admin sees "Unknown" and can approve it or add it to a list.
+    if (kinds.every(Boolean)) return res.json({ request: null, message: 'No approval needed: these SIMs are on the series lists and can send right away.' });
     // Already asked (or approved) today for these numbers: keep that request.
     const { rows: open } = await pool.query(
       `SELECT id, sim_number, sim_number2, status FROM sms_requests
@@ -380,10 +397,11 @@ router.post('/requests/:id/decide', adminOnly, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE sms_requests SET status = $2, decided_by = $3, decided_at = NOW()
-       WHERE id = $1 AND status = 'pending' AND day = ${TODAY} RETURNING id, status`,
+       WHERE id = $1 AND status = 'pending' AND day = ${TODAY} RETURNING id, status, user_id`,
       [Number(req.params.id) || 0, req.body.approve === true ? 'approved' : 'rejected', req.user.id]);
     if (!rows[0]) return res.status(409).json({ error: 'This request was already decided or is from another day.' });
-    res.json(rows[0]);
+    tellAgents([rows[0].user_id]);
+    res.json({ id: rows[0].id, status: rows[0].status });
   } catch (err) {
     console.error('Decide SMS request error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -400,6 +418,7 @@ router.post('/requests/:id/revoke', adminOnly, async (req, res) => {
     if (!rows[0]) return res.status(409).json({ error: 'Only an approval from today can be revoked.' });
     // The agent's blasts sending from those SIMs stop too: logged with that number, or from a phone that has it saved.
     await stopBlasts('l.user_id = $1 AND (l.sim_number IN ($2, $3) OR d.sim1 IN ($2, $3) OR d.sim2 IN ($2, $3))', [rows[0].user_id, rows[0].sim_number, rows[0].sim_number2 || rows[0].sim_number]);
+    tellAgents([rows[0].user_id]);
     console.log(`SMS request ${rows[0].id} revoked by ${req.user.username}`);
     res.json({ id: rows[0].id, status: rows[0].status });
   } catch (err) {
@@ -413,11 +432,12 @@ router.post('/requests/:id/reactivate', adminOnly, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `UPDATE sms_requests r SET status = 'approved', decided_by = $2, decided_at = NOW()
-       WHERE r.id = $1 AND r.status IN ('revoked', 'rejected') AND r.day = ${TODAY} AND NOT ${ASKED_AGAIN} RETURNING r.id, r.status`,
+       WHERE r.id = $1 AND r.status IN ('revoked', 'rejected') AND r.day = ${TODAY} AND NOT ${ASKED_AGAIN} RETURNING r.id, r.status, r.user_id`,
       [Number(req.params.id) || 0, req.user.id]);
     if (!rows[0]) return res.status(409).json({ error: "Only today's revoked or rejected request can be reactivated. If the agent asked again, decide the newer request." });
+    tellAgents([rows[0].user_id]);
     console.log(`SMS request ${rows[0].id} reactivated by ${req.user.username}`);
-    res.json(rows[0]);
+    res.json({ id: rows[0].id, status: rows[0].status });
   } catch (err) {
     console.error('Reactivate SMS request error:', err);
     res.status(500).json({ error: 'Server error.' });
@@ -453,6 +473,8 @@ router.put('/series', adminOnly, async (req, res) => {
       [[...good, ...bad], [...good.map(() => 'good'), ...bad.map(() => 'bad')]]);
     await client.query('COMMIT');
     res.json({ good: good.sort(), bad: bad.sort() });
+    // Every agent with an SMS phone: any of their SIMs may have changed list.
+    pool.query('SELECT DISTINCT user_id FROM sms_devices').then(({ rows }) => tellAgents(rows.map((r) => r.user_id)), () => {});
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Save SMS series error:', err);

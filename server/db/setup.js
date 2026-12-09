@@ -193,6 +193,8 @@ const schema = `
   ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS spreadsheet_id INTEGER REFERENCES spreadsheets(id) ON DELETE SET NULL;
   ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS sheet_id INTEGER REFERENCES sheets(id) ON DELETE SET NULL;
   ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS sim_number VARCHAR(20);
+  -- The sending SIM's series when it was sent: good | bad | unknown (approved that day). Older rows: none.
+  ALTER TABLE sms_logs ADD COLUMN IF NOT EXISTS series_kind VARCHAR(7);
   -- The agent's own SIM numbers (phones often can't read them), both optional.
   ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_sim1 VARCHAR(20);
   ALTER TABLE users ADD COLUMN IF NOT EXISTS sms_sim2 VARCHAR(20);

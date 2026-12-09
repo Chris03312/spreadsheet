@@ -1,4 +1,4 @@
-import { parseNumbers, blastTime, awaitingSim, loadDraft, saveDraft } from './SmsTab';
+import { parseNumbers, blastTime, awaitingSim, loadDraft, saveDraft, seriesStatus } from './SmsTab';
 
 test('contact numbers: semicolons, new lines or both', () => {
   const two = ['09171234567', '09181234567'];
@@ -32,4 +32,22 @@ test('an unsent SMS is kept per account', () => {
   expect(loadDraft('smsDraft:b')).toEqual(empty);
   sessionStorage.setItem('smsDraft:b', 'not json');
   expect(loadDraft('smsDraft:b')).toEqual(empty);
+});
+
+test('series status in the send confirmation: listed series send, unknown ones need approval', () => {
+  const [value, tone] = [(g) => seriesStatus(g)[0], (g) => seriesStatus(g)[1]];
+  const unknown = (status) => ({ ok: status === 'approved', number: '09051112222', kind: null, request: status ? { status } : null });
+  expect(seriesStatus(null)).toEqual(['Checking…', 'wait', '']);
+  expect(value({ ok: true, number: '09381112222', kind: 'bad' })).toBe('Allowed (bad series 0938)');
+  expect(value({ ok: true, number: '09171112222', kind: 'good' })).toBe('Allowed (good series 0917)');
+  expect(tone({ ok: true, number: '09381112222', kind: 'bad' })).toBe('ok');
+  expect(value(unknown('approved'))).toBe('Approved for today (unknown series 0905)');
+  expect(tone(unknown('approved'))).toBe('ok');
+  expect(value(unknown('pending'))).toBe('Waiting for approval (unknown series 0905)');
+  expect(tone(unknown('pending'))).toBe('wait');
+  expect(value(unknown('rejected'))).toBe('Rejected (unknown series 0905)');
+  expect(value(unknown('revoked'))).toBe('Approval revoked (unknown series 0905)');
+  expect(value(unknown(null))).toBe('Needs approval (unknown series 0905)');
+  ['rejected', 'revoked', null].forEach((s) => expect(tone(unknown(s))).toBe('no'));
+  expect(seriesStatus({ ok: false, number: null, kind: null, message: 'The phone has no SIM card' })).toEqual(["Can't tell", 'no', 'The phone has no SIM card']);
 });

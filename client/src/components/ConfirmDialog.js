@@ -3,13 +3,18 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 // In-app replacement for window.confirm / window.prompt: every add, update and
 // delete confirmation is shown as a proper modal instead of a browser dialog.
 const ConfirmContext = createContext(null);
+// Lets live content inside a dialog's `details` disable and relabel its Confirm button (useConfirmButton).
+const ButtonContext = createContext(() => {});
+const FREE = { disabled: false, label: null };
 
 export function ConfirmProvider({ children }) {
   const [dialog, setDialog] = useState(null);
+  const [button, setButton] = useState(FREE);
   const resolver = useRef(null);
 
   const open = useCallback((options) => new Promise((resolve) => {
     resolver.current = resolve;
+    setButton(FREE);
     setDialog({
       title: 'Are you sure?',
       message: '',
@@ -21,6 +26,7 @@ export function ConfirmProvider({ children }) {
       inputLabel: '',
       inputPlaceholder: '',
       inputValue: '',
+      stacked: false, // full-width buttons, Confirm above Cancel
       ...options,
     });
   }), []);
@@ -34,9 +40,9 @@ export function ConfirmProvider({ children }) {
 
   const cancel = useCallback(() => finish(dialog && dialog.input ? null : false), [dialog, finish]);
   const accept = useCallback(() => {
-    if (!dialog) return;
+    if (!dialog || button.disabled) return;
     finish(dialog.input ? dialog.inputValue : true);
-  }, [dialog, finish]);
+  }, [dialog, button.disabled, finish]);
 
   useEffect(() => {
     if (!dialog) return undefined;
@@ -67,7 +73,7 @@ export function ConfirmProvider({ children }) {
           >
             <h2 id="confirm-title">{dialog.title}</h2>
             {dialog.message && <p className="confirm-message">{dialog.message}</p>}
-            {dialog.details}
+            <ButtonContext.Provider value={setButton}>{dialog.details}</ButtonContext.Provider>
             {dialog.input && (
               <div className="form-group">
                 {dialog.inputLabel && <label htmlFor="confirm-input">{dialog.inputLabel}</label>}
@@ -81,15 +87,16 @@ export function ConfirmProvider({ children }) {
                 />
               </div>
             )}
-            <div className="modal-actions">
+            <div className={`modal-actions${dialog.stacked ? ' confirm-stacked' : ''}`}>
               {dialog.cancelLabel && <button type="button" className="btn btn-secondary" onClick={cancel}>{dialog.cancelLabel}</button>}
               <button
                 type="button"
                 className={`btn ${dialog.danger ? 'btn-danger' : 'btn-primary'}`}
                 onClick={accept}
+                disabled={button.disabled}
                 autoFocus={!dialog.input}
               >
-                {dialog.confirmLabel}
+                {button.label || dialog.confirmLabel}
               </button>
             </div>
           </div>
@@ -105,6 +112,16 @@ export function useConfirm() {
   const open = useContext(ConfirmContext);
   if (!open) throw new Error('useConfirm must be used inside ConfirmProvider');
   return open;
+}
+
+// Inside a dialog's `details`: disables its Confirm button while `disabled`, and shows `label`
+// on it in place of confirmLabel (null keeps confirmLabel).
+export function useConfirmButton(disabled, label = null) {
+  const setButton = useContext(ButtonContext);
+  useEffect(() => {
+    setButton({ disabled, label });
+    return () => setButton(FREE);
+  }, [disabled, label, setButton]);
 }
 
 // prompt({ title, message, inputLabel, defaultValue, confirmLabel }) -> Promise<string|null>
