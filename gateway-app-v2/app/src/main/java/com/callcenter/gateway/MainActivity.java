@@ -807,7 +807,8 @@ public class MainActivity extends Activity {
                 "On Home, switch on Call Gateway (it starts off) and allow what it asks. Then open Call Settings and tap every button in Call Gateway setup until every item shows a green dot. The Call Settings tile on Home shows how many are left.",
                 "Android 10 or newer: in Accessibility, open Call Gateway (under Downloaded / Installed apps) and switch it on. Without it, calls can't be recorded.",
                 "Android 13 or newer: if the Call Gateway switch is greyed out or says \"Restricted setting\", open the phone's Settings → Apps → Call Gateway (App info), tap the three dots ⋮ at the top right, tap Allow restricted settings and confirm with your PIN. Then go back to Accessibility and switch Call Gateway on. (The three dots only show this option after you have tried the switch once.)",
-                "Xiaomi, Oppo, Vivo, Realme, Huawei: in the phone's Settings → Apps → Call Gateway, turn on Autostart and set Battery to \"No restrictions\".",
+                "Xiaomi, Oppo, Vivo, Realme, Huawei: in the phone's Settings → Apps → Call Gateway, turn on Autostart and set Battery to \"No restrictions\". Also lock it in the recent apps screen (long-press Call Gateway → Lock) so clearing recent apps leaves it running.",
+                "The app keeps running with the screen off or locked, and after you leave it. Don't use Force stop: then it stays off until you open it again.",
                 "Ask your admin to reserve this phone's IP address on the router so it never changes.",
                 "Dual SIM: in Call Settings → SIM for calls, pick the SIM to call from (needed if the phone asks which SIM to use for each call).",
         });

@@ -2,6 +2,7 @@ package com.callcenter.gateway;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -19,6 +20,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
@@ -154,6 +156,25 @@ public class GatewayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (prefs != null && prefs.enabled()) listenToCalls(); // permissions may have been granted since
         return START_STICKY;
+    }
+
+    /**
+     * The app was swiped away from recent apps. Stock Android keeps this service running, but
+     * Xiaomi, Oppo, Vivo, Realme and Huawei often stop it with the app: start again in a second.
+     * Harmless where it kept running (it only runs onStartCommand again).
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (prefs != null && (prefs.enabled() || prefs.smsEnabled())) {
+            Intent again = new Intent(this, GatewayService.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent restart = Build.VERSION.SDK_INT >= 26
+                    ? PendingIntent.getForegroundService(this, 1, again, flags)
+                    : PendingIntent.getService(this, 1, again, flags);
+            AlarmManager alarms = (AlarmManager) getSystemService(ALARM_SERVICE);
+            if (alarms != null) alarms.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000, restart);
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
